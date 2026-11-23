@@ -1,0 +1,19 @@
+---
+- name: OS baseline
+  hosts: all
+  gather_facts: true
+  vars:
+    min_release: "22.04"
+  tasks:
+    - name: Ubuntu at or above the minimum release
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Ubuntu'
+          - ansible_distribution_version is version(min_release, '>=')
+        fail_msg: "{{ ansible_distribution }} {{ ansible_distribution_version }} is below the lab baseline"
+
+    - name: Time is synchronised
+      ansible.builtin.command: timedatectl show -p NTPSynchronized --value
+      register: ntp
+      changed_when: false
+      failed_when: ntp.stdout | trim != 'yes'

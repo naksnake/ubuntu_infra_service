@@ -76,6 +76,20 @@ input:focus,select,textarea:focus{outline:none;border-color:var(--accent)}
 .st-running{background:rgba(210,153,34,.16);color:#e5c15a}
 .st-success{background:rgba(46,160,67,.16);color:#63d67f}
 .st-failed{background:rgba(248,81,73,.16);color:#ff9a92}
+.st-passed{background:rgba(46,160,67,.16);color:#63d67f}
+.st-stopped,.st-interrupted{background:rgba(139,152,169,.16);color:#b6c0cc}
+/* test-run matrix: one cell per (unit, step); the word carries the verdict,
+   colour only reinforces it */
+.tmatrix th{white-space:nowrap}
+.tmatrix td{vertical-align:middle}
+.tcell{display:block;width:100%;padding:5px 8px;border-radius:6px;border:1px solid transparent;
+  font:inherit;font-size:12px;font-weight:700;text-align:center;white-space:nowrap;cursor:pointer}
+.tcell.sel{border-color:var(--ink)}
+.tc-pass{background:rgba(46,160,67,.16);color:#63d67f}
+.tc-fail{background:rgba(248,81,73,.2);color:#ff9a92}
+.tc-running{background:rgba(76,141,255,.16);color:#8fb7ff}
+.tc-waiting{background:transparent;color:var(--muted);border-color:var(--line)}
+.tc-skipped{background:rgba(210,153,34,.1);color:#e5c15a}
 
 /* node lifecycle states (same palette across Nodes, Rack View, Dashboard) */
 .ns-managed{background:rgba(46,160,67,.16);color:#63d67f}

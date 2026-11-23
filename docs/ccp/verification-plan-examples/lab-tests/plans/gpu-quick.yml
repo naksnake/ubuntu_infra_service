@@ -1,0 +1,17 @@
+name: GPU quick check
+description: Confirms the GPUs are visible and the kernel log shows no GPU errors.
+
+steps:
+  - name: GPUs visible
+    run: nvidia-smi --query-gpu=index,name,memory.total --format=csv,noheader
+    expect: nvidia-smi lists the GPUs.
+    timeout: 2m
+
+  - name: No GPU errors in the kernel log
+    sudo: true
+    # block form: the command contains ": ", which plain YAML would misread
+    run: |
+      dmesg | grep -iE 'NVRM: Xid|fallen off the bus' | tail -5
+    expect: The kernel log has no Xid or bus errors.
+    pass:
+      output_not_match: '\S'

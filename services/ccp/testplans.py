@@ -1,0 +1,224 @@
+"""Test plans: ordered verification steps read from the Ansible source dirs.
+
+A plan is one YAML file under ``<source>/plans/``. Like playbooks, plans are
+written outside CCP and consumed read-only (CCP is not an IDE). Each step is
+one of two kinds, both executed by the existing engines:
+
+  shell    a command run on every unit in parallel over key SSH; the unit
+           passes on the expected exit code (and optional output patterns)
+  ansible  a playbook from the same source run once against all units of the
+           run (rack level); a unit passes when the play recap reports no
+           failed and no unreachable tasks for it
+
+See docs/ccp/verification-plans.md for the file format.
+"""
+import os
+import re
+import pathlib
+
+import yaml
+
+import ansible_sources
+
+PLAN_DIR = 'plans'
+STEP_KINDS = ('shell', 'ansible')
+MAX_STEPS = 50
+MAX_PLAN_BYTES = 256 * 1024
+MAX_COMMAND_LEN = 8000
+MAX_TIMEOUT = 7 * 24 * 3600
+DEFAULT_STEP_TIMEOUT = int(os.environ.get('CCP_TEST_STEP_TIMEOUT', '900'))
+
+_UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
+_DURATION = re.compile(r'\s*(\d+)\s*([smhd]?)\s*\Z')
+
+
+class PlanError(ValueError):
+    """A plan file that cannot be used; the message is shown to the operator."""
+
+
+def parse_duration(value, field='timeout'):
+    """Seconds from 300, '300', '300s', '5m', '2h' or '1d'."""
+    if isinstance(value, bool):
+        raise PlanError(f'{field}: not a duration')
+    if isinstance(value, int):
+        secs = value
+    else:
+        m = _DURATION.match(str(value))
+        if not m:
+            raise PlanError(f'{field}: {value!r} is not a duration '
+                            f'(use seconds or 30s / 10m / 2h / 1d)')
+        secs = int(m.group(1)) * _UNITS[m.group(2) or 's']
+    if not 1 <= secs <= MAX_TIMEOUT:
+        raise PlanError(f'{field}: must be between 1 second and 7 days')
+    return secs
+
+
+def fmt_duration(secs):
+    for unit, size in (('d', 86400), ('h', 3600), ('m', 60)):
+        if secs >= size and secs % size == 0:
+            return f'{secs // size} {unit}'
+    return f'{secs} s'
+
+
+def _regex(value, field):
+    if value is None:
+        return None
+    text = str(value)
+    try:
+        re.compile(text)
+    except re.error as exc:
+        raise PlanError(f'{field}: invalid regular expression ({exc})')
+    return text
+
+
+def _step(raw, idx, source):
+    where = f'step {idx + 1}'
+    if not isinstance(raw, dict):
+        raise PlanError(f'{where}: must be a mapping')
+    name = str(raw.get('name') or f'Step {idx + 1}').strip()[:80]
+    where = f'step {idx + 1} ({name})'
+    kind = str(raw.get('kind') or ('ansible' if raw.get('playbook') else 'shell'))
+    if kind not in STEP_KINDS:
+        raise PlanError(f'{where}: kind must be one of {", ".join(STEP_KINDS)}')
+    step = {
+        'name': name,
+        'kind': kind,
+        'timeout': parse_duration(raw.get('timeout', DEFAULT_STEP_TIMEOUT),
+                                  f'{where}: timeout'),
+        'expect': str(raw.get('expect') or '').strip()[:300],
+    }
+    if kind == 'shell':
+        run = raw.get('run')
+        if not isinstance(run, str) or not run.strip():
+            raise PlanError(f'{where}: a shell step needs a "run" command')
+        if len(run) > MAX_COMMAND_LEN:
+            raise PlanError(f'{where}: command is longer than {MAX_COMMAND_LEN} characters')
+        rule = raw.get('pass') or {}
+        if not isinstance(rule, dict):
+            raise PlanError(f'{where}: "pass" must be a mapping')
+        unknown = set(rule) - {'exit_code', 'output_match', 'output_not_match'}
+        if unknown:
+            raise PlanError(f'{where}: unknown pass rule {sorted(unknown)[0]!r}')
+        code = rule.get('exit_code', 0)
+        if isinstance(code, bool) or not isinstance(code, int) or not 0 <= code <= 255:
+            raise PlanError(f'{where}: pass.exit_code must be 0..255')
+        step.update(run=run.strip(), sudo=bool(raw.get('sudo')), **{'pass': {
+            'exit_code': code,
+            'output_match': _regex(rule.get('output_match'), f'{where}: pass.output_match'),
+            'output_not_match': _regex(rule.get('output_not_match'),
+                                       f'{where}: pass.output_not_match'),
+        }})
+    else:
+        rel = str(raw.get('playbook') or '').strip()
+        if not rel:
+            raise PlanError(f'{where}: an ansible step needs a "playbook" path')
+        try:
+            path = ansible_sources.resolve_playbook(source, rel)
+        except ValueError as exc:
+            raise PlanError(f'{where}: playbook {rel!r}: {exc}')
+        extra = raw.get('extra_vars') or ''
+        if not isinstance(extra, str):
+            raise PlanError(f'{where}: extra_vars must be a string (key=value or JSON)')
+        step.update(playbook=rel, playbook_path=path, extra_vars=extra.strip())
+    if not step['expect']:
+        step['expect'] = describe(step)
+    return step
+
+
+def describe(step):
+    """Plain-language pass rule shown next to the step."""
+    if step['kind'] == 'ansible':
+        return 'The playbook finishes with no failed or unreachable tasks on the unit.'
+    rule = step['pass']
+    parts = [f'exit code {rule["exit_code"]}']
+    if rule['output_match']:
+        parts.append(f'output matches /{rule["output_match"]}/')
+    if rule['output_not_match']:
+        parts.append(f'output does not match /{rule["output_not_match"]}/')
+    return 'The command ends with ' + ', and '.join(parts) + '.'
+
+
+def validate(doc, source):
+    """Normalise a parsed plan document; raises PlanError naming the problem."""
+    if not isinstance(doc, dict):
+        raise PlanError('the file must be a mapping with "name" and "steps"')
+    name = str(doc.get('name') or '').strip()[:80]
+    if not name:
+        raise PlanError('"name" is required')
+    on_fail = str(doc.get('on_fail') or 'hold')
+    if on_fail not in ('hold', 'continue'):
+        raise PlanError('on_fail must be "hold" or "continue"')
+    steps = doc.get('steps')
+    if not isinstance(steps, list) or not steps:
+        raise PlanError('"steps" must be a non-empty list')
+    if len(steps) > MAX_STEPS:
+        raise PlanError(f'a plan may have at most {MAX_STEPS} steps')
+    return {
+        'name': name,
+        'description': str(doc.get('description') or '').strip()[:500],
+        'on_fail': on_fail,
+        'steps': [_step(s, i, source) for i, s in enumerate(steps)],
+    }
+
+
+def _plan_file(source, relpath):
+    """Containment-checked absolute path of a plan file (same layered checks
+    as ansible_sources.resolve_playbook)."""
+    if source not in ansible_sources.sources():
+        raise PlanError('unknown ansible source')
+    rel = (relpath or '').strip()
+    if (not rel or rel.startswith('/') or '\\' in rel or '\x00' in rel
+            or len(rel) > 512 or not rel.endswith(('.yml', '.yaml'))
+            or not rel.startswith(PLAN_DIR + '/')):
+        raise PlanError('invalid plan path')
+    if any(seg in ('.', '..') or seg.startswith('.') for seg in rel.split('/')):
+        raise PlanError('invalid plan path')
+    root = pathlib.Path(source).resolve()
+    full = (root / rel).resolve()
+    if not full.is_relative_to(root):
+        raise PlanError('plan path escapes the source')
+    if not full.is_file():
+        raise PlanError('plan not found')
+    return full
+
+
+def load(source, relpath):
+    """Read and validate one plan. Returns the normalised plan dict."""
+    full = _plan_file(source, relpath)
+    if full.stat().st_size > MAX_PLAN_BYTES:
+        raise PlanError('plan file is too large')
+    try:
+        doc = yaml.safe_load(full.read_text(errors='replace'))
+    except yaml.YAMLError as exc:
+        raise PlanError(f'not valid YAML: {str(exc).splitlines()[0]}')
+    except OSError as exc:
+        raise PlanError(f'cannot read the file: {exc}')
+    return validate(doc, source)
+
+
+def list_plans():
+    """Every plan file in every source. Unusable files are listed with their
+    error so the operator can see why a plan does not appear as runnable."""
+    out = []
+    for source in ansible_sources.sources():
+        base = pathlib.Path(source) / PLAN_DIR
+        if not base.is_dir():
+            continue
+        for path in sorted(base.rglob('*')):
+            rel = path.relative_to(source)
+            if (path.suffix not in ('.yml', '.yaml') or not path.is_file()
+                    or len(rel.parts) > 4
+                    or any(p.startswith('.') for p in rel.parts)):
+                continue
+            entry = {'source': source, 'path': str(rel), 'error': '',
+                     'name': path.stem, 'description': '', 'on_fail': 'hold',
+                     'steps': []}
+            try:
+                plan = load(source, str(rel))
+                entry.update(plan)
+                for s in entry['steps']:
+                    s['timeout_text'] = fmt_duration(s['timeout'])
+            except PlanError as exc:
+                entry['error'] = str(exc)
+            out.append(entry)
+    return out

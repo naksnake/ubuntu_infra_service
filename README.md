@@ -535,6 +535,14 @@ management panel for AI/HPC lab clusters (design docs in `docs/ccp/`):
   the current layout in any of the three formats.
 - **Deploy files** — push staged files to groups or individual nodes with one
   click (Ansible copy or `clush --copy`), with per-host results.
+- **Test plans and test runs** — a test plan is a YAML file of ordered steps
+  in a `plans/` folder of an Ansible source directory (written outside CCP,
+  like playbooks). Start it on selected units from the Test plans page: shell
+  steps run on every unit in parallel over SSH, playbook steps run once across
+  all of them, and each command can reach the other units through
+  `$CCP_PEERS` for unit-to-unit tests. The Test runs page shows a pass/fail
+  cell for every unit and step with the reason and saved output. Format and
+  examples: `docs/ccp/verification-plans.md`.
 - **ClusterShell** — run a shell command across selected nodes/groups/clusters
   in parallel and see per-node output live.
 - **Ansible** — playbooks are developed *outside* CCP and consumed from local

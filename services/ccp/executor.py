@@ -236,6 +236,9 @@ def _run(job_id, kind, spec):
             rc = _run_hostname(job_id, spec, log)
         elif kind == 'filedeploy':
             rc = _run_filedeploy(job_id, spec, log)
+        elif kind == 'testrun':
+            import testrun              # imports this module; resolve lazily
+            rc = testrun.execute(job_id, spec, log)
         else:
             log.write(f'unknown job kind: {kind}\n')
             rc = 2

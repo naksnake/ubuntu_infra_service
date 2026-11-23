@@ -1,0 +1,37 @@
+# Quick health check for units that have just been onboarded.
+# Copy this folder into an Ansible source directory (default: ./data/ccp/ansible)
+# and it appears on the Test plans page.
+name: Incoming check
+description: Quick health check for units that have just been onboarded.
+on_fail: hold            # a unit that fails a step skips the later steps
+
+steps:
+  - name: No failed services
+    run: systemctl --failed --no-legend | wc -l
+    expect: No systemd unit is in the failed state.
+    timeout: 1m
+    pass:
+      output_match: '^\s*0\s*$'
+
+  - name: Kernel log clean
+    sudo: true
+    run: dmesg --level=emerg,alert,crit | head -20
+    expect: The kernel log has no critical, alert or emergency messages.
+    timeout: 1m
+    pass:
+      output_not_match: '\S'
+
+  - name: Root disk has space
+    run: test "$(df --output=pcent / | tail -1 | tr -dc 0-9)" -lt 90
+    expect: The root filesystem is less than 90% full.
+
+  - name: Peers reachable
+    # CCP_PEERS holds the addresses of the other units in this run, so this
+    # step tests unit against unit instead of loopback.
+    run: |
+      for p in $CCP_PEERS; do
+        ping -c 3 -W 2 "$p" > /dev/null || { echo "cannot reach $p"; exit 1; }
+      done
+      echo "reached: ${CCP_PEERS:-no other units in this run}"
+    expect: Every other unit in the run answers ping.
+    timeout: 5m

@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block title %}Test plans{% endblock %}
+{% block heading %}Test plans{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testruns_page') }}">Test runs →</a>{% endblock %}
+{% block body %}
+{% if not role_ok('operator') %}<div class="warnbox">You have viewer access — starting a test run requires the operator role.</div>{% endif %}
+{% for p in broken %}
+<div class="warnbox"><span class="mono">{{ p.path }}</span> cannot be used: {{ p.error }}</div>
+{% endfor %}
+
+{% if not usable %}
+<div class="card">
+  <h2>No test plans yet</h2>
+  <p class="muted">A test plan is a YAML file in a <span class="mono">plans/</span> folder
+  inside an Ansible source directory
+  (<span class="mono">{{ configured_dirs | join(', ') }}</span>). Write plans in your own
+  editor; CCP reads and runs them and never edits them.</p>
+  <pre class="console">name: Incoming check
+steps:
+  - name: No failed services
+    run: systemctl --failed --no-legend | wc -l
+    pass:
+      output_match: '^0$'
+  - name: Peers reachable
+    run: for p in $CCP_PEERS; do ping -c 3 -W 2 "$p" || exit 1; done</pre>
+  <p class="muted">Ready-made examples and the full format are in
+  <span class="mono">docs/ccp/verification-plans.md</span>.</p>
+</div>
+{% else %}
+<div class="grid cols-2">
+  <div class="card">
+    <h2>Plan</h2>
+    <label for="plan">Test plan</label>
+    <select id="plan" onchange="showPlan()">
+      {% for p in usable %}
+      <option value="{{ loop.index0 }}">{{ p.name }} — {{ p.steps | length }} step{{ 's' if p.steps | length != 1 }}</option>
+      {% endfor %}
+    </select>
+    <div id="plan-meta" class="muted" style="margin:10px 0"></div>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>#</th><th>Step</th><th>A unit passes when</th><th>Time limit</th><th>Runs</th></tr></thead>
+        <tbody id="plan-steps"></tbody>
+      </table>
+    </div>
+  </div>
+  <div class="card">
+    <h2>Units under test</h2>
+    {% include "_nodesel.html" %}
+    <small class="muted">Shell steps run on every selected unit in parallel over SSH.
+      Ansible steps run once across all of them. Each command can reach the other
+      units through <span class="mono">$CCP_PEERS</span>, so a step can test unit
+      against unit.</small>
+    <div style="margin-top:14px">
+      <button class="btn" id="run-btn" onclick="startRun()" {{ 'disabled' if not role_ok('operator') }}>▶ Start test run</button>
+    </div>
+  </div>
+</div>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script>
+const PLANS={{ usable | tojson }};
+function showPlan(){
+  const sel=document.getElementById('plan');
+  if(!sel)return;
+  const p=PLANS[+sel.value];
+  document.getElementById('plan-meta').innerHTML=
+    (p.description?esc(p.description)+'<br>':'')+
+    '<span class="mono">'+esc(p.source+'/'+p.path)+'</span><br>'+
+    (p.on_fail==='hold'
+      ?'When a unit fails a step it is held out of the later steps; the other units continue.'
+      :'A unit continues with the later steps even after it fails one.');
+  document.getElementById('plan-steps').innerHTML=p.steps.map((s,i)=>
+    '<tr><td>'+(i+1)+'</td><td><b>'+esc(s.name)+'</b><br><small>'+esc(s.kind)+
+    (s.sudo?' · sudo':'')+'</small></td><td>'+esc(s.expect)+'</td><td class="mono">'+
+    esc(s.timeout_text)+'</td><td class="mono" style="white-space:pre-wrap;word-break:break-word">'+
+    esc(s.kind==='shell'?s.run:s.playbook+(s.extra_vars?'  -e '+s.extra_vars:''))+'</td></tr>').join('');
+}
+async function startRun(){
+  const p=PLANS[+document.getElementById('plan').value];
+  const payload=selectedNodePayload();
+  if(!payload.node_ids.length&&!payload.group){toast('Select units or a group',true);return;}
+  payload.source=p.source;payload.plan=p.path;
+  const btn=document.getElementById('run-btn');
+  btn.disabled=true;
+  try{
+    const r=await api('POST','/api/testruns',payload);
+    location.href='/testruns/'+r.run_id;
+  }catch(e){toast(e.message,true);btn.disabled=false;}
+}
+showPlan();
+</script>{% endblock %}

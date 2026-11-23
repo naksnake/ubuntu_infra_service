@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% block title %}Test run #{{ run.id }}{% endblock %}
+{% block heading %}Test run #{{ run.id }}{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testruns_page') }}">← All test runs</a>
+<a class="btn btn-ghost btn-sm" id="job-link" href="#" hidden>Full log</a>
+<button class="btn btn-danger btn-sm" id="stop-btn" onclick="stopRun()" hidden {{ 'disabled' if not role_ok('operator') }}>Stop run</button>{% endblock %}
+{% block body %}
+<div class="card">
+  <div class="row">
+    <div><label>Plan</label><div>{{ run.plan_name }}</div><small class="mono">{{ run.plan_path }}</small></div>
+    <div><label>Status</label><div><span id="run-status" class="badge st-{{ run.status }}">{{ run.status }}</span></div></div>
+    <div><label>By</label><div>{{ run.created_by }}</div></div>
+    <div><label>Started</label><div><small>{{ run.created_at | tstime }}</small></div></div>
+    <div><label>Finished</label><div><small id="run-finished">—</small></div></div>
+  </div>
+</div>
+<div class="card">
+  <h2>Results by unit and step</h2>
+  <div style="overflow-x:auto">
+    <table class="tmatrix">
+      <thead id="m-head"></thead>
+      <tbody id="m-body"><tr><td class="empty">Loading…</td></tr></tbody>
+    </table>
+  </div>
+  <small class="muted">Select a cell to see why it passed or failed and the output that was saved with it.</small>
+</div>
+<div class="card" id="cell-card" hidden>
+  <h2 id="cell-title"></h2>
+  <div class="row">
+    <div><label>Pass rule</label><div id="cell-rule"></div></div>
+    <div><label>Result</label><div id="cell-detail"></div></div>
+    <div><label>Exit code</label><div id="cell-exit" class="mono"></div></div>
+    <div><label>Took</label><div id="cell-took"></div></div>
+  </div>
+  <label>Saved output</label>
+  <pre id="cell-out" class="console"></pre>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+const RUN_ID={{ run.id }};
+const WORD={pass:'Pass',fail:'Fail',running:'Running',waiting:'Waiting',skipped:'Skipped'};
+let last=null,picked=null;
+
+function draw(d){
+  last=d;
+  const st=document.getElementById('run-status');
+  st.textContent=d.run.status;st.className='badge st-'+d.run.status;
+  document.getElementById('run-finished').textContent=d.run.finished_text||'—';
+  const stop=document.getElementById('stop-btn');
+  stop.hidden=d.run.status!=='running';
+  if(d.run.stop_requested&&d.run.status==='running')stop.textContent='Stopping after this step…';
+  const jl=document.getElementById('job-link');
+  if(d.run.job_id){jl.href='/jobs/'+d.run.job_id;jl.hidden=false;}
+  document.getElementById('m-head').innerHTML='<tr><th>Unit</th>'+d.steps.map((s,i)=>
+    '<th title="'+esc(s.expect)+'">'+(i+1)+'. '+esc(s.name)+'</th>').join('')+'</tr>';
+  document.getElementById('m-body').innerHTML=d.units.map(u=>
+    '<tr><td class="mono"><b>'+esc(u.name)+'</b></td>'+u.cells.map((c,i)=>
+      '<td><button type="button" class="tcell tc-'+esc(c.status)+
+      (picked&&picked.node===u.node_id&&picked.step===i?' sel':'')+
+      '" title="'+esc(c.detail)+'" onclick="pick('+u.node_id+','+i+')">'+
+      esc(WORD[c.status]||c.status)+'</button></td>').join('')+'</tr>').join('')
+    ||'<tr><td class="empty">This run has no units.</td></tr>';
+}
+
+async function pick(node,step){
+  picked={node,step};
+  draw(last);
+  const u=last.units.find(x=>x.node_id===node),s=last.steps[step];
+  try{
+    const r=await api('GET','/api/testruns/'+RUN_ID+'/result?node_id='+node+'&step='+step);
+    document.getElementById('cell-card').hidden=false;
+    document.getElementById('cell-title').textContent=u.name+' — step '+(step+1)+': '+s.name;
+    document.getElementById('cell-rule').textContent=s.expect;
+    document.getElementById('cell-detail').textContent=(WORD[r.status]||r.status)+(r.detail?' — '+r.detail:'');
+    document.getElementById('cell-exit').textContent=r.exit_code==null?'—':r.exit_code;
+    document.getElementById('cell-took').textContent=
+      r.started_at&&r.finished_at?(r.finished_at-r.started_at)+' s':'—';
+    document.getElementById('cell-out').textContent=r.output||'(no output saved)';
+  }catch(e){toast(e.message,true);}
+}
+
+async function stopRun(){
+  if(!confirm('Stop this run? The step in progress finishes first; later steps are skipped.'))return;
+  try{await api('POST','/api/testruns/'+RUN_ID+'/stop');toast('Stop requested');}
+  catch(e){toast(e.message,true);}
+}
+
+async function tick(){
+  try{
+    const d=await api('GET','/api/testruns/'+RUN_ID);
+    draw(d);
+    if(d.run.status==='running')setTimeout(tick,2000);
+    else if(picked)pick(picked.node,picked.step);
+  }catch(e){toast(e.message,true);}
+}
+tick();
+</script>{% endblock %}

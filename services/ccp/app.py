@@ -34,6 +34,8 @@ import db
 import discovery
 import executor
 import rack_layout
+import testplans
+import testrun
 import topology
 
 app = Flask(__name__)
@@ -317,6 +319,31 @@ def ansible_page():
                            sources=ansible_sources.scan_all(),
                            configured_dirs=ansible_sources.ANSIBLE_DIRS,
                            scripts=db.query("SELECT * FROM scripts WHERE kind='playbook' ORDER BY name"))
+
+
+@app.route('/testplans')
+def testplans_page():
+    plans = testplans.list_plans()
+    return render_template('testplans.html',
+                           nodes=db.query('SELECT * FROM nodes ORDER BY name'),
+                           usable=[p for p in plans if not p['error']],
+                           broken=[p for p in plans if p['error']],
+                           configured_dirs=ansible_sources.ANSIBLE_DIRS)
+
+
+@app.route('/testruns')
+def testruns_page():
+    runs = [dict(r, **testrun.unit_counts(r['id'])) for r in
+            db.query('SELECT * FROM test_runs ORDER BY id DESC LIMIT 200')]
+    return render_template('testruns.html', runs=runs)
+
+
+@app.route('/testruns/<int:run_id>')
+def testrun_page(run_id):
+    run = db.query('SELECT * FROM test_runs WHERE id=?', (run_id,), one=True)
+    if not run:
+        abort(404)
+    return render_template('testrun.html', run=run)
 
 
 @app.route('/jobs')
@@ -995,6 +1022,81 @@ def api_run_ansible():
 def api_ansible_sources():
     return jsonify({'sources': ansible_sources.scan_all(),
                     'configured': ansible_sources.ANSIBLE_DIRS})
+
+
+# ── test plans and test runs ─────────────────────────────────────────────────
+
+@app.route('/api/testplans')
+def api_testplans():
+    return jsonify({'plans': testplans.list_plans(),
+                    'configured': ansible_sources.ANSIBLE_DIRS})
+
+
+@app.route('/api/testruns', methods=['POST'])
+@require('operator')
+def api_start_testrun():
+    """Start a test plan ({source, plan}) on the selected units. The plan file
+    is read and validated now and snapshotted into the run."""
+    d = request.get_json(force=True) or {}
+    source, relpath = d.get('source') or '', d.get('plan') or ''
+    try:
+        plan = testplans.load(source, relpath)
+    except testplans.PlanError as exc:
+        return jsonify({'error': f'plan cannot be used: {exc}'}), 400
+    ids, names, excluded = _selected_nodes(d)
+    if not ids:
+        return jsonify({'error': _target_error(excluded)}), 400
+    busy = testrun.busy_units(ids)
+    if busy:
+        return jsonify({'error': 'already in a running test: ' + ', '.join(busy)
+                                 + ' — wait for that run or stop it first'}), 409
+    nodes = db.query('SELECT id, name FROM nodes WHERE id IN (%s) ORDER BY name'
+                     % ','.join('?' for _ in ids), tuple(ids))
+    run_id = testrun.create(plan, source, relpath, nodes, session['username'])
+    log_action('testrun.start', f'run {run_id}: {plan["name"]} on {len(ids)} unit(s)')
+    # short target: the unit list lives in the run, and a rack-sized list of
+    # names does not fit the job header
+    job_id = executor.start_job('testrun', f'{plan["name"]} · {len(names)} unit(s)',
+                                {'run_id': run_id}, session['username'])
+    return jsonify({'run_id': run_id, 'job_id': job_id}), 201
+
+
+@app.route('/api/testruns/<int:run_id>')
+def api_testrun(run_id):
+    run = db.query('SELECT * FROM test_runs WHERE id=?', (run_id,), one=True)
+    if not run:
+        return jsonify({'error': 'not found'}), 404
+    d = testrun.summary(run)
+    # formatted by the server so it matches the Started time on the page
+    d['run']['finished_text'] = _tstime(run['finished_at']) if run['finished_at'] else ''
+    return jsonify(d)
+
+
+@app.route('/api/testruns/<int:run_id>/result')
+def api_testrun_result(run_id):
+    """One cell of the matrix with its saved output (?node_id=&step=)."""
+    try:
+        node_id, step = int(request.args['node_id']), int(request.args['step'])
+    except (KeyError, ValueError):
+        return jsonify({'error': 'node_id and step are required'}), 400
+    row = db.query('SELECT * FROM test_results WHERE run_id=? AND node_id=? '
+                   'AND step_idx=?', (run_id, node_id, step), one=True)
+    if not row:
+        return jsonify({'error': 'not found'}), 404
+    return jsonify({k: row[k] for k in row.keys()})
+
+
+@app.route('/api/testruns/<int:run_id>/stop', methods=['POST'])
+@require('operator')
+def api_stop_testrun(run_id):
+    run = db.query('SELECT * FROM test_runs WHERE id=?', (run_id,), one=True)
+    if not run:
+        return jsonify({'error': 'not found'}), 404
+    if run['status'] != 'running':
+        return jsonify({'error': 'this run has already finished'}), 409
+    testrun.request_stop(run_id)
+    log_action('testrun.stop', f'run {run_id}')
+    return jsonify({'ok': True})
 
 
 @app.route('/api/jobs/<int:job_id>')

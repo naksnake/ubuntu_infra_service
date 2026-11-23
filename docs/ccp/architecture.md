@@ -141,6 +141,19 @@ Databases created before the removal keep their unused `slurm_*` columns.
 `host_vars/`, `inventories/` honored by running `ansible-playbook` with the
 playbook's directory as cwd. CCP never edits these files.
 
+## Test plans and test runs
+
+`testplans.py` reads plan files (`<source>/plans/*.yml`) from the Ansible
+sources and validates them; `testrun.py` executes one as a job of kind
+`testrun`. Steps run in order. A `shell` step opens one key-auth SSH session
+per unit in parallel (`conn='local'` units use `/bin/sh`) and judges each unit
+by exit code and optional output patterns; an `ansible` step calls the existing
+`_run_ansible` once for the units still in the run and reads each unit's
+verdict from the play recap. Every (unit, step) pair is a `test_results` row;
+the plan is snapshotted into `test_runs.plan_json`. Both tables outlive job
+clean-up. A worker restart marks a running run `interrupted` (same reaper as
+jobs). Operator documentation: `verification-plans.md`.
+
 ## Sizing and limits
 
 SQLite/WAL + threaded jobs holds to ~hundreds of nodes and low concurrent

@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}Test runs{% endblock %}
+{% block heading %}Test runs{% endblock %}
+{% block actions %}<a class="btn btn-sm" href="{{ url_for('testplans_page') }}">▶ Start a test run</a>{% endblock %}
+{% block body %}
+<div class="card">
+  <div style="overflow-x:auto">
+  <table>
+    <thead><tr><th>#</th><th>Plan</th><th>Units</th><th>Status</th><th>By</th><th>Started</th><th>Finished</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td><a href="{{ url_for('testrun_page', run_id=r.id) }}">{{ r.id }}</a></td>
+        <td>{{ r.plan_name }}<br><small class="mono">{{ r.plan_path }}</small></td>
+        <td>{{ r.passed }} of {{ r.units }} passed{% if r.failed %}, {{ r.failed }} failed{% endif %}</td>
+        <td><span class="badge st-{{ r.status }}">{{ r.status }}</span></td>
+        <td>{{ r.created_by }}</td>
+        <td><small>{{ r.created_at | tstime }}</small></td>
+        <td><small>{{ r.finished_at | tstime if r.finished_at else '—' }}</small></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="empty">No test runs yet — pick a plan on the Test plans page.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}

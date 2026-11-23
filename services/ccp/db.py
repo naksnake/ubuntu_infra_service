@@ -128,6 +128,39 @@ CREATE TABLE IF NOT EXISTS rack_layout (
     imported_by TEXT NOT NULL DEFAULT ''
 );
 
+-- One execution of a test plan against a set of units (see testrun.py). The
+-- plan is snapshotted in plan_json so a result always records exactly what
+-- ran, even after the plan file changes. Rows outlive job-history clean-up.
+CREATE TABLE IF NOT EXISTS test_runs (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id         INTEGER,                     -- the 'testrun' job (log, history)
+    plan_name      TEXT NOT NULL,
+    plan_source    TEXT NOT NULL DEFAULT '',
+    plan_path      TEXT NOT NULL DEFAULT '',
+    plan_json      TEXT NOT NULL,
+    status         TEXT NOT NULL DEFAULT 'running',  -- running | passed | failed | stopped | interrupted
+    stop_requested INTEGER NOT NULL DEFAULT 0,
+    created_by     TEXT NOT NULL DEFAULT '',
+    created_at     INTEGER NOT NULL,
+    finished_at    INTEGER
+);
+
+-- One verdict per (unit, step). node_name is a snapshot: history stays
+-- readable after a unit is renamed or removed from the inventory.
+CREATE TABLE IF NOT EXISTS test_results (
+    run_id      INTEGER NOT NULL REFERENCES test_runs(id) ON DELETE CASCADE,
+    node_id     INTEGER NOT NULL,
+    node_name   TEXT NOT NULL,
+    step_idx    INTEGER NOT NULL,
+    status      TEXT NOT NULL DEFAULT 'waiting',     -- waiting | running | pass | fail | skipped
+    exit_code   INTEGER,
+    detail      TEXT NOT NULL DEFAULT '',            -- why it passed / failed / was skipped
+    output      TEXT NOT NULL DEFAULT '',            -- tail of the step's output
+    started_at  INTEGER,
+    finished_at INTEGER,
+    PRIMARY KEY (run_id, node_id, step_idx)
+);
+
 CREATE TABLE IF NOT EXISTS audit (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     ts       INTEGER NOT NULL,
@@ -238,6 +271,15 @@ def init_db():
     # threads are gone, so any job still marked 'running' is orphaned. Reap them
     # so they don't linger forever.
     conn.execute("UPDATE jobs SET status='failed', finished_at=? "
+                 "WHERE status='running'", (int(time.time()),))
+    # Same for test runs: the thread driving the units is gone. Finished
+    # verdicts are kept; whatever had not finished is closed as skipped.
+    conn.execute("UPDATE test_results SET status='skipped', "
+                 "detail='CCP restarted before this step finished', finished_at=? "
+                 "WHERE status IN ('waiting','running') AND run_id IN "
+                 "(SELECT id FROM test_runs WHERE status='running')",
+                 (int(time.time()),))
+    conn.execute("UPDATE test_runs SET status='interrupted', finished_at=? "
                  "WHERE status='running'", (int(time.time()),))
     conn.commit()
 
