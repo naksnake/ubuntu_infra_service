@@ -561,6 +561,11 @@ management panel for AI/HPC lab clusters (design docs in `docs/ccp/`):
   the network test sends from every unit to the next one, not over loopback.
   The page keeps the latest figures per unit. Details and limits:
   `docs/ccp/benchmark.md`.
+- **Reports** — which units passed, failed or were never tested, with the
+  reason for each failure; units whose hardware differs from the others of
+  the same role ("3 GPUs (others: 4)"); a printable report for every test run
+  and for every unit; inventory, results and measurements as CSV or JSON.
+  Details: `docs/ccp/reports.md`.
 - **ClusterShell** — run a shell command across selected nodes/groups/clusters
   in parallel and see per-node output live.
 - **Ansible** — playbooks are developed *outside* CCP and consumed from local

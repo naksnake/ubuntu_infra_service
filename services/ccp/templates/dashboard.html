@@ -37,6 +37,22 @@ lab network {{ 'are' if new_systems != 1 else 'is' }} not in the inventory yet �
   {% endif %}
 </div>
 
+<div class="card">
+  <h2>Verification <a class="btn btn-ghost btn-sm" style="float:right" href="{{ url_for('reports_page') }}">Reports →</a></h2>
+  {% if verification.managed %}
+  <div class="healthline">
+    {% for key, cls, icon, word in (('passed','ok','●','Passed'), ('failed','crit','◆','Failed'), ('incomplete','warn','▲','Incomplete'), ('untested','unknown','○','Not tested')) %}
+    {% if verification[key] or key in ('passed', 'untested') %}
+    <span><b>{{ verification[key] }}</b> <span class="hmark h-{{ cls }}"><span class="hicon" aria-hidden="true">{{ icon }}</span>{{ word }}</span></span>
+    {% endif %}
+    {% endfor %}
+  </div>
+  <small class="muted">Managed units by the result of their most recent test-plan run.</small>
+  {% else %}
+  <div class="muted">No managed units yet.</div>
+  {% endif %}
+</div>
+
 <div class="grid cols-4">
   <div class="stat"><div class="n">{{ stats.jobs }}</div><div class="l">Total jobs</div></div>
   <div class="stat"><div class="n">{{ stats.running }}</div><div class="l">Running now</div></div>

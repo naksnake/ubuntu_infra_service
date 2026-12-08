@@ -1,0 +1,97 @@
+{% extends "base.html" %}
+{% import "_marks.html" as mark %}
+{% block title %}Unit report · {{ unit.name }}{% endblock %}
+{% block heading %}Unit report — {{ unit.name }}{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('reports_page') }}">← Reports</a>
+{% if unit.managed %}<a class="btn btn-ghost btn-sm" href="{{ url_for('monitoring_node_page', node_id=unit.id) }}">Monitoring</a>{% endif %}
+<button class="btn btn-sm" onclick="window.print()">Print</button>{% endblock %}
+{% block body %}
+<div class="grid cols-2">
+  <div class="card rep">
+    <h2>Identity</h2>
+    <dl>
+      <dt>Name</dt><dd class="mono">{{ unit.name }}</dd>
+      <dt>Address</dt><dd class="mono">{{ unit.address }}</dd>
+      <dt>MAC</dt><dd class="mono">{{ unit.mac or '—' }}</dd>
+      <dt>Place</dt><dd>{% if unit.rack is not none %}rack {{ unit.rack }}{% if unit.sled is not none %}, sled {{ unit.sled }}{% endif %}{% else %}—{% endif %}{% if unit.role %} · role {{ unit.role }}{% endif %}</dd>
+      <dt>Groups</dt><dd>{{ unit.groups or '—' }}</dd>
+      <dt>State</dt><dd><span class="badge ns-{{ unit.state }}">{{ unit.state }}</span>{% if unit.onboarded_at %} since {{ unit.onboarded_at | tstime }}{% endif %}</dd>
+    </dl>
+  </div>
+  <div class="card rep">
+    <h2>Hardware</h2>
+    {% if unit.scanned %}
+    <dl>
+      <dt>CPU</dt><dd>{{ unit.cpu_model or '—' }}{% if unit.cpu_cores %} · {{ unit.cpu_cores }} CPUs{% endif %}</dd>
+      <dt>Memory</dt><dd>{% if unit.mem_mb %}{{ unit.mem_mb | memgb }} GB <span class="muted">({{ (unit.mem_mb / 1024) | round(1) }} GiB usable, as the system reports it)</span>{% else %}—{% endif %}</dd>
+      <dt>GPUs</dt><dd>{% if unit.gpu_count %}{{ unit.gpu_count }} × {{ unit.gpu_model or 'GPU' }}{% else %}none{% endif %}</dd>
+      <dt>Disks</dt><dd>{{ unit.disks or '—' }}</dd>
+      <dt>Network</dt><dd>{{ unit.nics or '—' }}</dd>
+      {% if unit.infiniband %}<dt>InfiniBand</dt><dd>{{ unit.infiniband }}</dd>{% endif %}
+      <dt>System</dt><dd>{{ unit.os_name or '—' }}{% if unit.kernel %} · kernel {{ unit.kernel }}{% endif %}</dd>
+    </dl>
+    {% else %}
+    <div class="muted">No hardware scan yet — run one on the Nodes page.</div>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card rep">
+  <h2>Health now</h2>
+  {% if health %}
+  <div>{{ mark.health(health.status) }} <span class="muted">since {{ health.since | tstime }} · checked {{ health.checked_at | tstime }}</span></div>
+  {% if health.issues %}<ul>{% for i in health.issues %}<li>{{ i }}</li>{% endfor %}</ul>{% endif %}
+  {% if metrics and health.status != 'down' %}
+  <div class="why" style="margin-top:8px">
+    {% if metrics.cpu_pct is not none %}CPU {{ metrics.cpu_pct | round | int }}% busy · {% endif %}
+    {% if metrics.mem_pct is not none %}memory {{ metrics.mem_pct | round | int }}% used · {% endif %}
+    {% if metrics.disk_pct is not none %}fullest disk {{ metrics.disk_pct | round | int }}% · {% endif %}
+    {% if metrics.uptime_s %}up {{ metrics.uptime_s | duration }}{% endif %}
+  </div>
+  {% endif %}
+  {% elif unit.managed %}
+  <div class="muted">No reading yet — monitoring has not checked this unit.</div>
+  {% else %}
+  <div class="muted">Not monitored: only managed units are checked.</div>
+  {% endif %}
+</div>
+
+<div class="card rep">
+  <h2>Latest benchmark figures</h2>
+  {% if benchmark %}
+  <table class="mtable">
+    <thead><tr><th>Figure</th><th class="num">Value</th><th>From run</th></tr></thead>
+    <tbody>
+      {% for name, title, uom in headline %}{% set v = benchmark['values'].get(name) %}{% if v %}
+      <tr><td>{{ title }}</td>
+        <td class="num">{{ v.value | benchnum }} {{ v.unit }}{% if v.failed %}<span class="mflag"><span class="hicon h-crit" aria-hidden="true">◆</span> test failed</span>{% endif %}</td>
+        <td><a href="{{ url_for('run_report_page', run_id=v.run_id) }}">#{{ v.run_id }}</a></td></tr>
+      {% endif %}{% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="muted">This unit has not been benchmarked.</div>
+  {% endif %}
+</div>
+
+<div class="card rep">
+  <h2>Test history</h2>
+  <table>
+    <thead><tr><th>Run</th><th>Plan</th><th>Result for this unit</th><th>Started</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td><a href="{{ url_for('run_report_page', run_id=r.run_id) }}">#{{ r.run_id }}</a></td>
+        <td>{{ r.plan_name }}</td>
+        <td>{{ mark.verdict(r.verdict) }}{% if r.failure %}<div class="why">step {{ r.failure.step }} “{{ r.failure.name }}”: {{ r.failure.reason }}</div>{% endif %}</td>
+        <td class="nowrap"><small>{{ r.at | tstime }}</small></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="4" class="empty">This unit has not been in a test run.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% if runs | length == 25 %}<small class="muted">The 25 most recent runs.</small>{% endif %}
+</div>
+<div class="rep-note">Report generated {{ generated | tstime }}.</div>
+{% endblock %}

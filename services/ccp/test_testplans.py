@@ -479,7 +479,7 @@ ma, mb_, mc = scanned('m-a'), scanned('m-b', mem_mb=515900), scanned('m-c')
 mslow, modd, mnoscan = scanned('m-slow'), scanned('m-odd', mem_mb=128000, gpus=0), node('m-noscan')
 hw = testrun.hardware_of([ma, mb_, modd, mnoscan])
 check('hardware class: same kind matches despite a few MB of difference, others differ',
-      testrun.hw_class(hw[ma]) == testrun.hw_class(hw[mb_]) == 'Xeon 8480 · 112 CPUs · 504 GB · 2× H100'
+      testrun.hw_class(hw[ma]) == testrun.hw_class(hw[mb_]) == 'Xeon 8480 · 112 CPUs · 512 GB · 2× H100'
       and testrun.hw_class(hw[modd]) == 'Xeon 8480 · 112 CPUs · 128 GB'
       and testrun.hw_class(hw.get(mnoscan)) == '', (testrun.hw_class(hw[ma]), testrun.hw_class(hw[modd])))
 

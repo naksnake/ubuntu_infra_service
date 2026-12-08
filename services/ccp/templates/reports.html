@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% import "_marks.html" as mark %}
+{% block title %}Reports{% endblock %}
+{% block heading %}Reports{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('report_inventory_csv') }}">Inventory CSV</a>
+<a class="btn btn-ghost btn-sm" href="{{ url_for('report_inventory_json') }}">Inventory JSON</a>
+<button class="btn btn-ghost btn-sm" onclick="window.print()">Print</button>{% endblock %}
+{% block body %}
+<div class="grid cols-4">
+  {% for key, word in (('passed', 'Passed'), ('failed', 'Failed'), ('incomplete', 'Incomplete'), ('untested', 'Not tested')) %}
+  <a class="stat" href="#" onclick="document.getElementById('f-verdict').value='{{ key }}';filterUnits();return false">
+    <div class="n">{{ counts[key] }}</div><div class="l">{{ mark.verdict(key) }}</div></a>
+  {% endfor %}
+</div>
+<div class="rep-note">{{ counts.managed }} managed unit{{ 's' if counts.managed != 1 }}, by the result of each unit's most recent test-plan run.
+  “Incomplete” means the run was stopped or interrupted before the unit finished it.</div>
+
+<div class="card rep">
+  <div class="filterrow">
+    <h2 style="margin:0">Units</h2>
+    <select id="f-verdict" onchange="filterUnits()" aria-label="Filter by last test result">
+      <option value="">All results</option>
+      <option value="passed">Passed</option>
+      <option value="failed">Failed</option>
+      <option value="incomplete">Incomplete</option>
+      <option value="untested">Not tested</option>
+    </select>
+    <input id="f-name" oninput="filterUnits()" placeholder="Filter by name" aria-label="Filter by name">
+  </div>
+  <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>Unit</th><th>Place</th><th>Hardware</th><th>Health</th><th>Last test run</th><th>Last benchmark</th></tr></thead>
+      <tbody id="unit-rows">
+        {% for u in units %}
+        {% set t = u.last_test %}{% set b = u.last_benchmark %}
+        <tr data-verdict="{{ (t.verdict if t else 'untested') if u.managed else 'unmanaged' }}" data-name="{{ u.name | lower }}">
+          <td><a href="{{ url_for('unit_report_page', node_id=u.id) }}"><b>{{ u.name }}</b></a>
+            <div class="statehint mono">{{ u.address }}</div>
+            {% if not u.managed %}<span class="badge ns-{{ u.state }}">{{ u.state }}</span>{% endif %}</td>
+          <td class="nowrap">{% if u.rack is not none %}rack {{ u.rack }}{% if u.sled is not none %} · sled {{ u.sled }}{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td>{% if u.scanned %}{{ u.hw_class }}{% else %}<span class="muted">not scanned</span>{% endif %}</td>
+          <td class="nowrap">{% if u.managed %}{{ mark.health(u.health) }}{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td>{% if t %}{{ mark.verdict(t.verdict) }} <a href="{{ url_for('run_report_page', run_id=t.run_id) }}">#{{ t.run_id }}</a> {{ t.plan_name }}
+              <div class="why">{{ t.at | tstime }}{% if t.failure %} · step {{ t.failure.step }} “{{ t.failure.name }}”: {{ t.failure.reason }}{% endif %}</div>
+            {% elif u.managed %}{{ mark.verdict('untested') }}{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td>{% if b %}{{ mark.verdict(b.verdict) }} <a href="{{ url_for('run_report_page', run_id=b.run_id) }}">#{{ b.run_id }}</a>
+              <div class="why">{{ b.at | tstime }}{% if b.failure %} · “{{ b.failure.name }}”: {{ b.failure.reason }}{% endif %}</div>
+            {% else %}<span class="muted">—</span>{% endif %}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6" class="empty">No units in the inventory yet.</td></tr>
+        {% endfor %}
+        <tr id="no-match" hidden><td colspan="6" class="empty">No unit matches the filter.</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card rep">
+  <h2>Hardware consistency</h2>
+  <div class="rep-note">Units with the same role in their hostname are expected to be the same machine.
+    A configuration found on only a few of them is called out with what is different — a missing DIMM or GPU shows up here.</div>
+  {% for g in hardware %}
+  <div class="hwrole">
+    <h3>{{ g.role or 'No role in the hostname' }} — {{ g.total }} unit{{ 's' if g.total != 1 }}
+      {% if g.odd %}· <span class="hmark h-warn"><span class="hicon" aria-hidden="true">▲</span>{{ g.odd }} differ{{ 's' if g.odd == 1 }}</span>
+      {% elif g.configs | length == 1 and not g.unscanned %}· <span class="hmark h-ok"><span class="hicon" aria-hidden="true">●</span>all the same</span>{% endif %}</h3>
+    <ul>
+      {% for c in g.configs %}
+      <li>{% if c.odd %}<span class="hmark h-warn"><span class="hicon" aria-hidden="true">▲</span>Differs</span>:
+        {% for u in c.units %}<a href="{{ url_for('unit_report_page', node_id=u.id) }}">{{ u.name }}</a>{{ ', ' if not loop.last }}{% endfor %}
+        — {{ c.differences | join('; ') or c.hw_class }}
+        {% else %}<b>{{ c.units | length }}</b> × {{ c.hw_class }}
+        <div class="why">{% for u in c.units %}{{ u.name }}{{ ', ' if not loop.last }}{% endfor %}</div>{% endif %}</li>
+      {% endfor %}
+      {% if g.unscanned %}
+      <li><span class="hmark h-unknown"><span class="hicon" aria-hidden="true">○</span>Not scanned</span>:
+        {% for u in g.unscanned %}<a href="{{ url_for('unit_report_page', node_id=u.id) }}">{{ u.name }}</a>{{ ', ' if not loop.last }}{% endfor %}
+        — run a hardware scan on the Nodes page</li>
+      {% endif %}
+    </ul>
+  </div>
+  {% else %}
+  <div class="empty">No managed or scanned units yet.</div>
+  {% endfor %}
+</div>
+
+<div class="card noprint">
+  <h2>Run reports</h2>
+  <div style="overflow-x:auto">
+  <table>
+    <thead><tr><th>#</th><th>Plan</th><th>Units</th><th>Status</th><th>Started</th><th>Export</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td><a href="{{ url_for('run_report_page', run_id=r.id) }}">{{ r.id }}</a></td>
+        <td>{{ r.plan_name }}</td>
+        <td>{{ r.passed }} of {{ r.units }} passed{% if r.failed %}, {{ r.failed }} failed{% endif %}</td>
+        <td><span class="badge st-{{ r.status }}">{{ r.status }}</span></td>
+        <td><small>{{ r.created_at | tstime }}</small></td>
+        <td class="nowrap"><a href="{{ url_for('run_report_results_csv', run_id=r.id) }}">results</a> ·
+          <a href="{{ url_for('run_report_metrics_csv', run_id=r.id) }}">measurements</a> ·
+          <a href="{{ url_for('run_report_json', run_id=r.id) }}">JSON</a></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="empty">No test runs yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+  <small class="muted">The 15 most recent runs. Every run has a report: open it from the Test runs page.</small>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+function filterUnits(){
+  const v=document.getElementById('f-verdict').value,t=document.getElementById('f-name').value.trim().toLowerCase();
+  let shown=0;
+  document.querySelectorAll('#unit-rows tr[data-name]').forEach(tr=>{
+    const ok=(!v||tr.dataset.verdict===v)&&(!t||tr.dataset.name.includes(t));
+    tr.hidden=!ok;if(ok)shown++;
+  });
+  document.getElementById('no-match').hidden=shown>0||!document.querySelector('#unit-rows tr[data-name]');
+}
+</script>{% endblock %}

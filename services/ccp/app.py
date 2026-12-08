@@ -37,6 +37,7 @@ import executor
 import monitor
 import benchmark
 import rack_layout
+import reports
 import testplans
 import testrun
 import topology
@@ -88,11 +89,28 @@ def _tstime(ts):
     return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(int(ts)))
 
 
+@app.template_filter('memgb')
+def _memgb(mem_mb):
+    return testrun.mem_gb(mem_mb)
+
+
+@app.template_filter('duration')
+def _duration(seconds):
+    if seconds is None:
+        return '—'
+    s = int(seconds)
+    if s < 90:
+        return f'{s} s'
+    if s < 5400:
+        return f'{s // 60} min' + (f' {s % 60} s' if s % 60 else '')
+    return f'{s // 3600} h' + (f' {s % 3600 // 60} min' if s % 3600 // 60 else '')
+
+
 @app.template_filter('benchnum')
 def _benchnum(v):
     """A measured value at a readable precision (matches the run page)."""
     a = abs(v)
-    if a >= 1000:
+    if a >= 1000 or v == int(v):
         return f'{v:,.0f}'
     return f'{v:.0f}' if a >= 100 else f'{v:.1f}' if a >= 10 else f'{v:.2f}' if a >= 1 else f'{v:.3g}'
 
@@ -238,6 +256,7 @@ def dashboard():
     recent = db.query('SELECT * FROM jobs ORDER BY id DESC LIMIT 8')
     mon = monitor.overview()
     return render_template('dashboard.html', lifecycle=lifecycle,
+                           verification=reports.fleet()['counts'],
                            health=mon['summary'], capacity=mon['capacity'],
                            monitoring_on=mon['enabled'],
                            new_systems=discovery.new_system_count(),
@@ -376,6 +395,85 @@ def benchmark_page():
                            spread=benchmark.DEFAULT_SPREAD, runs=runs,
                            latest=benchmark.latest_by_unit(),
                            headline=benchmark.HEADLINE)
+
+
+# ── reports ──────────────────────────────────────────────────────────────────
+
+def _download(text, filename, mimetype='text/csv'):
+    # the byte-order mark makes Excel read the file as UTF-8
+    body = ('\ufeff' + text) if mimetype == 'text/csv' else text
+    log_action('report.export', filename)
+    return Response(body, mimetype=mimetype, headers={
+        'Content-Disposition': f'attachment; filename="{filename}"'})
+
+
+def _run_or_404(run_id):
+    run = db.query('SELECT * FROM test_runs WHERE id=?', (run_id,), one=True)
+    if not run:
+        abort(404)
+    return run
+
+
+@app.route('/reports')
+def reports_page():
+    data = reports.fleet()
+    runs = [dict(r, **testrun.unit_counts(r['id'])) for r in
+            db.query('SELECT * FROM test_runs ORDER BY id DESC LIMIT 15')]
+    return render_template('reports.html', units=data['units'], counts=data['counts'],
+                           hardware=reports.hardware_groups(data['units']), runs=runs)
+
+
+@app.route('/reports/inventory.csv')
+def report_inventory_csv():
+    units = reports.fleet()['units']
+    return _download(reports.to_csv(reports.INVENTORY_HEADER, reports.inventory_rows(units)),
+                     time.strftime('ccp-inventory-%Y%m%d.csv'))
+
+
+@app.route('/reports/inventory.json')
+def report_inventory_json():
+    data = reports.fleet()
+    return _download(json.dumps({'generated_at': int(time.time()), **data}, indent=1),
+                     time.strftime('ccp-inventory-%Y%m%d.json'), 'application/json')
+
+
+@app.route('/reports/units/<int:node_id>')
+def unit_report_page(node_id):
+    rep = reports.unit_report(node_id)
+    if not rep:
+        abort(404)
+    return render_template('report_unit.html', headline=benchmark.HEADLINE,
+                           generated=int(time.time()), **rep)
+
+
+@app.route('/reports/runs/<int:run_id>')
+def run_report_page(run_id):
+    run = _run_or_404(run_id)
+    return render_template('report_run.html', rep=reports.run_report(run),
+                           generated=int(time.time()))
+
+
+@app.route('/reports/runs/<int:run_id>/results.csv')
+def run_report_results_csv(run_id):
+    run = _run_or_404(run_id)
+    return _download(reports.to_csv(reports.RESULTS_HEADER, reports.results_rows(run)),
+                     f'ccp-run-{run_id}-results.csv')
+
+
+@app.route('/reports/runs/<int:run_id>/measurements.csv')
+def run_report_metrics_csv(run_id):
+    run = _run_or_404(run_id)
+    return _download(reports.to_csv(reports.METRICS_HEADER, reports.metrics_rows(run)),
+                     f'ccp-run-{run_id}-measurements.csv')
+
+
+@app.route('/reports/runs/<int:run_id>/report.json')
+def run_report_json(run_id):
+    run = _run_or_404(run_id)
+    rep = reports.run_report(run)
+    rep.pop('measure_groups')
+    return _download(json.dumps({'generated_at': int(time.time()), **rep}, indent=1),
+                     f'ccp-run-{run_id}.json', 'application/json')
 
 
 @app.route('/testruns')

@@ -1,7 +1,8 @@
 {% extends "base.html" %}
 {% block title %}{{ node.name }} · Monitoring{% endblock %}
 {% block heading %}{{ node.name }}{% endblock %}
-{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('monitoring_page') }}">← Monitoring</a>{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('monitoring_page') }}">← Monitoring</a>
+<a class="btn btn-ghost btn-sm" href="{{ url_for('unit_report_page', node_id=node.id) }}">Unit report</a>{% endblock %}
 {% block body %}
 <div class="card">
   <div class="row">

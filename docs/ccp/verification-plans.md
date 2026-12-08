@@ -86,6 +86,9 @@ steps:
   not still loading the unit when the next step measures it. The output
   printed up to that point is kept.
 - Rules are checked against the last 4 MB of a step's output.
+- When a command ends with the wrong exit code, the reason shown for the
+  unit ends with the last line the command printed ("exit code 1, expected 0:
+  PSU 2 reports no input"). Make that line say what is wrong.
 
 ### Unit against unit (rack level)
 

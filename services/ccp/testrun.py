@@ -133,18 +133,27 @@ def _stop_requested(run_id):
 
 def hw_class(hw):
     """A short label for "the same kind of machine": CPU model and count,
-    memory size and GPUs. '' when the unit has no hardware scan. Memory is
-    rounded so that two identical machines reporting a few MB apart match."""
+    memory size and GPUs. '' when the unit has no hardware scan."""
     if not hw or not (hw['cpu_cores'] or hw['mem_mb']):
         return ''
-    gib = (hw['mem_mb'] or 0) / 1024
-    step = 1 if gib < 32 else 8 if gib < 512 else 32
     parts = [' '.join((hw['cpu_model'] or 'CPU').split()),
              f'{hw["cpu_cores"] or "?"} CPUs',
-             f'{round(gib / step) * step} GB']
+             f'{mem_gb(hw["mem_mb"])} GB']
     if hw['gpu_count']:
         parts.append(f'{hw["gpu_count"]}× {hw["gpu_model"] or "GPU"}')
     return ' · '.join(parts)
+
+
+def mem_gb(mem_mb):
+    """Installed memory as the size a person would name. The OS reports a
+    little less than the DIMM total (firmware and kernel reserve some) and
+    twins differ by a few MB, so the reported figure is rounded up to the
+    next size that DIMMs add up to: 503 GiB → 512, 251 → 256, 15.5 → 16."""
+    gib = (mem_mb or 0) / 1024
+    step = 1
+    while step * 2 <= gib / 8:
+        step *= 2
+    return int(-(-gib // step) * step)
 
 
 def hardware_of(node_ids):
@@ -317,15 +326,17 @@ def shell_verdict(step, rc, out, metrics=None):
         return False, f'timed out after {step["timeout"]}s'
     if rc == NOT_STARTED:
         return False, 'the command could not be started (see the saved output)'
+    # the command's own last words say more than an exit code does
+    said = [ln.strip() for ln in out.splitlines()
+            if ln.strip() and not ln.startswith(('CCP_METRIC', '[ccp]'))]
+    last = f': {said[-1][:200]}' if said else ''
     if rc == NA_EXIT_CODE and rule['exit_code'] != NA_EXIT_CODE:
-        said = [ln.strip() for ln in out.splitlines()
-                if ln.strip() and not ln.startswith(('CCP_METRIC', '[ccp]'))]
-        return None, 'does not apply to this unit' + (f': {said[-1][:200]}' if said else '')
+        return None, 'does not apply to this unit' + last
     if rc != rule['exit_code']:
         if rc == 255:
             return False, ('exit code 255 (from SSH this means the unit could '
-                           'not be reached or refused the login)')
-        return False, f'exit code {rc}, expected {rule["exit_code"]}'
+                           'not be reached or refused the login)' + last)
+        return False, f'exit code {rc}, expected {rule["exit_code"]}' + last
     if rule['output_match'] and not re.search(rule['output_match'], out, re.MULTILINE):
         return False, f'output did not match /{rule["output_match"]}/'
     if rule['output_not_match'] and re.search(rule['output_not_match'], out, re.MULTILINE):

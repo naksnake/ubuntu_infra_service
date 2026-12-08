@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% import "_marks.html" as mark %}
+{% set run = rep.run %}
+{% block title %}Report · test run #{{ run.id }}{% endblock %}
+{% block heading %}Report — test run #{{ run.id }}{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testrun_page', run_id=run.id) }}">Open run</a>
+<a class="btn btn-ghost btn-sm" href="{{ url_for('run_report_results_csv', run_id=run.id) }}">Results CSV</a>
+{% if rep.measurements %}<a class="btn btn-ghost btn-sm" href="{{ url_for('run_report_metrics_csv', run_id=run.id) }}">Measurements CSV</a>{% endif %}
+<a class="btn btn-ghost btn-sm" href="{{ url_for('run_report_json', run_id=run.id) }}">JSON</a>
+<button class="btn btn-sm" onclick="window.print()">Print</button>{% endblock %}
+{% block body %}
+<div class="card rep">
+  <dl>
+    <dt>Plan</dt><dd><b>{{ run.plan_name }}</b> <span class="muted mono">{{ run.plan_path or 'built-in benchmark' }}</span></dd>
+    <dt>Result</dt><dd><span class="badge st-{{ run.status }}">{{ run.status }}</span>
+      — {{ rep.units | length }} unit{{ 's' if rep.units | length != 1 }}:
+      {{ rep.counts.passed }} passed{% if rep.counts.failed %}, {{ rep.counts.failed }} failed{% endif %}{% if rep.counts.incomplete %}, {{ rep.counts.incomplete }} incomplete{% endif %}{% if rep.counts.running %}, {{ rep.counts.running }} still running{% endif %}</dd>
+    <dt>Started</dt><dd>{{ run.created_at | tstime }} by {{ run.created_by }}</dd>
+    <dt>Finished</dt><dd>{% if run.finished_at %}{{ run.finished_at | tstime }} · took {{ (run.finished_at - run.created_at) | duration }}{% else %}not finished{% endif %}</dd>
+    <dt>On failure</dt><dd>{{ 'A unit that fails a step is held out of the later steps.' if rep.on_fail == 'hold' else 'Every unit runs every step.' }}</dd>
+  </dl>
+</div>
+
+{% set failed = rep.units | selectattr('verdict', 'equalto', 'failed') | list %}
+{% if failed %}
+<div class="card rep">
+  <h2>Units that failed</h2>
+  <table>
+    <thead><tr><th>Unit</th><th>Step</th><th>Why</th></tr></thead>
+    <tbody>
+      {% for u in failed %}{% for f in u.failures %}
+      <tr>
+        <td class="mono">{% if loop.first %}<a href="{{ url_for('unit_report_page', node_id=u.node_id) }}"><b>{{ u.name }}</b></a>{% endif %}</td>
+        <td class="nowrap">{{ f.step }}. {{ f.name }}</td>
+        <td>{{ f.reason }}</td>
+      </tr>
+      {% endfor %}{% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+
+<div class="card rep">
+  <h2>Results by unit and step</h2>
+  <div style="overflow-x:auto">
+    <table>
+      <thead><tr><th>Unit</th><th>Result</th>{% for s in rep.steps %}<th>{{ loop.index }}. {{ s.name }}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for u in rep.units %}
+        <tr><td class="mono"><b>{{ u.name }}</b></td><td class="nowrap">{{ mark.verdict(u.verdict) }}</td>
+          {% for c in u.cells %}<td class="nowrap">{{ mark.cell(c.status) }}</td>{% endfor %}</tr>
+        {% else %}
+        <tr><td colspan="{{ rep.steps | length + 2 }}" class="empty">This run has no units.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+{% if rep.measurements %}
+<div class="card rep">
+  <h2>Measurements</h2>
+  <div style="overflow-x:auto">
+    <table class="mtable">
+      <thead><tr><th>Unit</th>{% for m in rep.measurements %}<th class="num">{{ m.name }}{% if m.unit %} <span class="muted">{{ m.unit }}</span>{% endif %}</th>{% endfor %}</tr></thead>
+      <tbody>
+        {% for g in rep.measure_groups %}
+        <tr class="mclass"><td colspan="{{ rep.measurements | length + 1 }}">{{ g.hw_class or 'No hardware scan — these units are not compared' }} · {{ g.units | length }} unit{{ 's' if g.units | length != 1 }}</td></tr>
+        {% for name, vals in g.units %}
+        <tr><td class="mono"><b>{{ name }}</b></td>
+          {% for m in rep.measurements %}{% set v = vals.get(loop.index0) %}
+          <td class="num">{% if v %}{{ v.value | benchnum }}{% if v.flagged %}<span class="mflag"><span class="hicon h-crit" aria-hidden="true">◆</span> {% if v.worse_pct is not none and v.worse_pct > 0 %}{{ v.worse_pct | round | int }}% worse than median{% else %}outside the limit{% endif %}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+          {% endfor %}</tr>
+        {% endfor %}
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <small class="muted">Values are compared with the median of the other units with the same hardware in this run.
+    <span class="hicon h-crit" aria-hidden="true">◆</span> marks a value that broke the step's limit.</small>
+</div>
+{% endif %}
+
+<div class="card rep">
+  <h2>What was run</h2>
+  <table>
+    <thead><tr><th>#</th><th>Step</th><th>A unit passes when</th><th>Time limit</th></tr></thead>
+    <tbody>
+      {% for s in rep.steps %}
+      <tr><td>{{ loop.index }}</td><td><b>{{ s.name }}</b><br><small>{{ s.kind }}</small></td><td>{{ s.expect }}</td><td class="nowrap">{{ s.timeout | duration }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+<div class="rep-note">Report generated {{ generated | tstime }} from the results stored with the run.</div>
+{% endblock %}

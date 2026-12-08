@@ -97,6 +97,25 @@ input:focus,select,textarea:focus{outline:none;border-color:var(--accent)}
 .mtable .mdev{display:block;font-size:11px;color:var(--muted)}
 .mtable .mflag{display:block;font-size:11px;color:var(--ink)}
 .mtable tr.mclass td{background:rgba(255,255,255,.03);font-size:12px;color:var(--muted)}
+/* reports: read on screen, print on paper */
+.rep dl{display:grid;grid-template-columns:max-content 1fr;gap:6px 18px;margin:0}
+.rep dt{color:var(--muted)}
+.rep dd{margin:0;word-break:break-word}
+.rep .why{color:var(--muted);font-size:12px;white-space:normal}
+.rep-note{color:var(--muted);font-size:12px;margin-bottom:14px}
+.hwrole{margin:0 0 14px}
+.hwrole h3{font-size:13px;margin:0 0 6px}
+.hwrole ul{margin:0;padding-left:18px}
+.hwrole li{margin:3px 0}
+@media print{
+  :root{--bg:#fff;--panel:#fff;--panel2:#f2f2f2;--line:#bbb;--ink:#000;--muted:#444;--accent:#000}
+  .sidebar,.topactions,.noprint,.toast,.filterrow{display:none!important}
+  .content{padding:0}
+  .card{break-inside:avoid;border-color:#bbb}
+  .mtable tr.mclass td{background:#f2f2f2}
+  a{color:#000}
+  div[style*="overflow-x"]{overflow:visible!important}
+}
 .benchtests label{display:flex;align-items:flex-start;gap:10px;margin:0;padding:7px 6px;color:var(--ink);cursor:pointer;border-radius:6px}
 .benchtests input{width:auto;margin:3px 0 0}
 .benchinline{display:flex;align-items:center;gap:8px}

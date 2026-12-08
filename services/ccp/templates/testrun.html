@@ -3,6 +3,7 @@
 {% block heading %}Test run #{{ run.id }}{% endblock %}
 {% block actions %}{% if run.kind == 'benchmark' %}<a class="btn btn-ghost btn-sm" href="{{ url_for('benchmark_page') }}">← Benchmark</a>
 {% endif %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testruns_page') }}">← All test runs</a>
+<a class="btn btn-ghost btn-sm" href="{{ url_for('run_report_page', run_id=run.id) }}">Report</a>
 <a class="btn btn-ghost btn-sm" id="job-link" href="#" hidden>Full log</a>
 <button class="btn btn-danger btn-sm" id="stop-btn" onclick="stopRun()" hidden {{ 'disabled' if not role_ok('operator') }}>Stop run</button>{% endblock %}
 {% block body %}
@@ -58,7 +59,7 @@ let last=null,picked=null;
 
 function num(v){
   const a=Math.abs(v);
-  return a>=1000?Math.round(v).toLocaleString('en-US'):a>=100?v.toFixed(0):a>=10?v.toFixed(1):a>=1?v.toFixed(2):Number(v.toPrecision(3)).toString();
+  return a>=1000||Number.isInteger(v)?Math.round(v).toLocaleString('en-US'):a>=100?v.toFixed(0):a>=10?v.toFixed(1):a>=1?v.toFixed(2):Number(v.toPrecision(3)).toString();
 }
 
 // units down, metrics across, grouped by hardware: units are only compared

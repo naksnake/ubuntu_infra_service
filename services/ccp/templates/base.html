@@ -20,6 +20,7 @@
       <a href="{{ url_for('testplans_page') }}" class="{{ 'active' if request.path=='/testplans' }}">☑ Test plans</a>
       <a href="{{ url_for('testruns_page') }}" class="{{ 'active' if request.path.startswith('/testruns') }}">▣ Test runs</a>
       <a href="{{ url_for('benchmark_page') }}" class="{{ 'active' if request.path=='/benchmark' }}">≋ Benchmark</a>
+      <a href="{{ url_for('reports_page') }}" class="{{ 'active' if request.path.startswith('/reports') }}">▤ Reports</a>
       <a href="{{ url_for('shell_page') }}" class="{{ 'active' if request.path=='/shell' }}">❯_ ClusterShell</a>
       <a href="{{ url_for('ansible_page') }}" class="{{ 'active' if request.path=='/ansible' }}">▶ Ansible</a>
       <a href="{{ url_for('scripts_page') }}" class="{{ 'active' if request.path=='/scripts' }}">❏ Scripts</a>

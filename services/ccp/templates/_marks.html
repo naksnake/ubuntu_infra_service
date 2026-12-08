@@ -1,0 +1,20 @@
+{# Status marks: always an icon and a word; colour only reinforces. #}
+{% macro verdict(v) -%}
+{%- set m = {'passed': ('ok', '●', 'Passed'), 'failed': ('crit', '◆', 'Failed'),
+             'incomplete': ('warn', '▲', 'Incomplete'), 'running': ('unknown', '○', 'Running'),
+             'untested': ('unknown', '○', 'Not tested')}.get(v, ('unknown', '○', v)) -%}
+<span class="hmark h-{{ m[0] }}"><span class="hicon" aria-hidden="true">{{ m[1] }}</span>{{ m[2] }}</span>
+{%- endmacro %}
+
+{% macro health(s) -%}
+{%- set m = {'ok': ('●', 'Healthy'), 'warn': ('▲', 'Warning'), 'crit': ('◆', 'Critical'),
+             'down': ('✕', 'Unreachable')}.get(s, ('○', 'No data')) -%}
+<span class="hmark h-{{ s if s in ('ok', 'warn', 'crit', 'down') else 'unknown' }}"><span class="hicon" aria-hidden="true">{{ m[0] }}</span>{{ m[1] }}</span>
+{%- endmacro %}
+
+{% macro cell(status) -%}
+{%- set m = {'pass': ('ok', '●', 'Pass'), 'fail': ('crit', '◆', 'Fail'), 'na': ('unknown', '', 'N/A'),
+             'skipped': ('warn', '', 'Skipped'), 'running': ('unknown', '', 'Running'),
+             'waiting': ('unknown', '', 'Waiting')}.get(status, ('unknown', '', status)) -%}
+<span class="hmark h-{{ m[0] }}">{% if m[1] %}<span class="hicon" aria-hidden="true">{{ m[1] }}</span>{% endif %}{{ m[2] }}</span>
+{%- endmacro %}
