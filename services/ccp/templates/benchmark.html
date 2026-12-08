@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% block title %}Benchmark{% endblock %}
+{% block heading %}Benchmark{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testruns_page') }}">All test runs →</a>{% endblock %}
+{% block body %}
+{% if not role_ok('operator') %}<div class="warnbox">You have viewer access — running a benchmark requires the operator role.</div>{% endif %}
+<div class="grid cols-2">
+  <div class="card">
+    <h2>Tests</h2>
+    <div class="benchtests">
+      {% for t in tests %}
+      <label><input type="checkbox" class="bench-cb" value="{{ t.key }}" checked>
+        <span><b>{{ t.title }}</b><br><small class="muted">{{ t.about }}</small></span></label>
+      {% endfor %}
+    </div>
+    <div class="row" style="margin-top:12px">
+      <div>
+        <label for="b-size">Size</label>
+        <select id="b-size">
+          <option value="quick">Quick — about a minute per test</option>
+          <option value="thorough">Thorough — several minutes per test</option>
+        </select>
+      </div>
+      <div>
+        <label for="b-spread">Fail a unit when it is slower than identical units by more than</label>
+        <div class="benchinline"><input id="b-spread" type="number" min="1" max="90" value="{{ spread }}"> <span class="muted">percent</span></div>
+      </div>
+    </div>
+    <small class="muted">The numbers are for comparing units with each other, not published benchmark scores.
+    Units are compared only with units of the same hardware (CPU, memory, GPUs from the hardware scan),
+    so scan the hardware first.</small>
+  </div>
+  <div class="card">
+    <h2>Units</h2>
+    {% include "_nodesel.html" %}
+    <small class="muted">Every test runs on all selected units at the same time. The network test sends
+    from each unit to the next one in name order, and from the last back to the first.</small>
+    <div style="margin-top:14px">
+      <button class="btn" id="bench-btn" onclick="startBench()" {{ 'disabled' if not role_ok('operator') }}>▶ Run benchmark</button>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Latest result per unit</h2>
+  <div style="overflow-x:auto">
+    <table class="mtable">
+      <thead><tr><th>Unit</th>
+        {% for name, title, unit in headline %}<th class="num">{{ title }}{% if unit %} <span class="muted">{{ unit }}</span>{% endif %}</th>{% endfor %}
+        <th>Last run</th></tr></thead>
+      <tbody>
+        {% for cls, units in latest | groupby('hw_class') %}
+        <tr class="mclass"><td colspan="{{ headline | length + 2 }}">{{ cls or 'No hardware scan' }} · {{ units | length }} unit{{ 's' if units | length != 1 }}</td></tr>
+        {% for u in units %}
+        <tr>
+          <td class="mono"><b>{{ u.name }}</b></td>
+          {% for name, title, unit in headline %}
+          {% set v = u['values'].get(name) %}
+          <td class="num">{% if v %}{{ v.value | benchnum }}{% if v.failed %}<span class="mflag"><span class="hicon h-crit" aria-hidden="true">◆</span> <a href="{{ url_for('testrun_page', run_id=v.run_id) }}">test failed</a></span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+          {% endfor %}
+          <td><a href="{{ url_for('testrun_page', run_id=u.run_id) }}">#{{ u.run_id }}</a> <small class="muted">{{ u.at | tstime }}</small></td>
+        </tr>
+        {% endfor %}
+        {% else %}
+        <tr><td colspan="{{ headline | length + 2 }}" class="empty">No unit has been benchmarked yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <small class="muted">Each value is the unit's most recent one. <span class="hicon h-crit" aria-hidden="true">◆</span> “test failed” means the unit failed that test in the run the value comes from — open the run for the reason.</small>
+</div>
+
+<div class="card">
+  <h2>Benchmark runs</h2>
+  <div style="overflow-x:auto">
+  <table>
+    <thead><tr><th>#</th><th>Tests</th><th>Units</th><th>Status</th><th>By</th><th>Started</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td><a href="{{ url_for('testrun_page', run_id=r.id) }}">{{ r.id }}</a></td>
+        <td>{{ r.plan_name | replace('Benchmark: ', '') }}</td>
+        <td>{{ r.passed }} of {{ r.units }} passed{% if r.failed %}, {{ r.failed }} failed{% endif %}</td>
+        <td><span class="badge st-{{ r.status }}">{{ r.status }}</span></td>
+        <td>{{ r.created_by }}</td>
+        <td><small>{{ r.created_at | tstime }}</small></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="empty">No benchmark has been run yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+async function startBench(){
+  const payload=selectedNodePayload();
+  if(!payload.node_ids.length&&!payload.group){toast('Select units or a group',true);return;}
+  payload.tests=[...document.querySelectorAll('.bench-cb:checked')].map(c=>c.value);
+  if(!payload.tests.length){toast('Choose at least one test',true);return;}
+  payload.size=document.getElementById('b-size').value;
+  payload.spread=document.getElementById('b-spread').value;
+  const btn=document.getElementById('bench-btn');
+  btn.disabled=true;
+  try{
+    const r=await api('POST','/api/benchmarks',payload);
+    location.href='/testruns/'+r.run_id;
+  }catch(e){toast(e.message,true);btn.disabled=false;}
+}
+</script>{% endblock %}

@@ -42,7 +42,7 @@ import executor
 from testplans import NA_EXIT_CODE
 
 OUTPUT_KEEP = 8000          # characters of output stored per result (tail)
-MAX_PARALLEL = 32           # units driven at once in a shell step
+MAX_PARALLEL = 64           # units driven at once in a shell step
 OUTPUT_READ = 4 * 1024 * 1024   # bytes of a step's output read back (tail)
 KILL_GRACE = 10             # seconds between TERM and KILL when a step times out
 TIMED_OUT, NOT_STARTED = -1, -2     # _exec_shell results that are not exit codes
@@ -71,14 +71,15 @@ def busy_units(node_ids):
     return [r['node_name'] for r in rows]
 
 
-def create(plan, source, relpath, nodes, created_by):
-    """Record a run and one waiting result per (unit, step). Returns run id."""
+def create(plan, source, relpath, nodes, created_by, kind='plan'):
+    """Record a run and one waiting result per (unit, step). Returns run id.
+    kind: 'plan' (a plan file) or 'benchmark' (the built-in suite)."""
     now = int(time.time())
     run_id = db.execute(
         'INSERT INTO test_runs (plan_name, plan_source, plan_path, plan_json, '
-        'status, created_by, created_at) VALUES (?,?,?,?,?,?,?)',
+        'status, created_by, created_at, kind) VALUES (?,?,?,?,?,?,?,?)',
         (plan['name'], source, relpath, json.dumps(plan), 'running',
-         created_by, now))
+         created_by, now, kind))
     conn = db.get_db()
     conn.executemany(
         'INSERT INTO test_results (run_id, node_id, node_name, step_idx) '
@@ -332,6 +333,8 @@ def shell_verdict(step, rc, out, metrics=None):
     metrics = parse_metrics(out) if metrics is None else metrics
     for name, limit in (rule.get('metrics') or {}).items():
         if name not in metrics:
+            if limit.get('optional'):
+                continue
             return False, f'the command did not report {name}'
         value, unit = metrics[name]
         shown = f'{name} {_fmt(value)}{" " + unit if unit else ""}'
@@ -580,7 +583,7 @@ def summary(run):
     return {
         'run': {k: run[k] for k in ('id', 'job_id', 'plan_name', 'plan_path',
                                     'status', 'stop_requested', 'created_by',
-                                    'created_at', 'finished_at')},
+                                    'created_at', 'finished_at', 'kind')},
         'on_fail': plan['on_fail'],
         'steps': [{'name': s['name'], 'kind': s['kind'], 'expect': s['expect'],
                    'timeout': s['timeout']} for s in plan['steps']],

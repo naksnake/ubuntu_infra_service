@@ -19,7 +19,7 @@ RUN pip install --no-cache-dir --retries 10 --timeout 120 \
       -r requirements.txt
 
 COPY db.py executor.py app.py ansible_sources.py discovery.py topology.py rack_layout.py \
-     testplans.py testrun.py monitor.py ./
+     testplans.py testrun.py monitor.py benchmark.py ./
 COPY templates/ templates/
 COPY static/ static/
 

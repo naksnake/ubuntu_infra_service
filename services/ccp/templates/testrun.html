@@ -1,13 +1,14 @@
 {% extends "base.html" %}
 {% block title %}Test run #{{ run.id }}{% endblock %}
 {% block heading %}Test run #{{ run.id }}{% endblock %}
-{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testruns_page') }}">← All test runs</a>
+{% block actions %}{% if run.kind == 'benchmark' %}<a class="btn btn-ghost btn-sm" href="{{ url_for('benchmark_page') }}">← Benchmark</a>
+{% endif %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testruns_page') }}">← All test runs</a>
 <a class="btn btn-ghost btn-sm" id="job-link" href="#" hidden>Full log</a>
 <button class="btn btn-danger btn-sm" id="stop-btn" onclick="stopRun()" hidden {{ 'disabled' if not role_ok('operator') }}>Stop run</button>{% endblock %}
 {% block body %}
 <div class="card">
   <div class="row">
-    <div><label>Plan</label><div>{{ run.plan_name }}</div><small class="mono">{{ run.plan_path }}</small></div>
+    <div><label>Plan</label><div>{{ run.plan_name }}</div><small class="mono">{{ run.plan_path or 'built-in benchmark' }}</small></div>
     <div><label>Status</label><div><span id="run-status" class="badge st-{{ run.status }}">{{ run.status }}</span></div></div>
     <div><label>By</label><div>{{ run.created_by }}</div></div>
     <div><label>Started</label><div><small>{{ run.created_at | tstime }}</small></div></div>

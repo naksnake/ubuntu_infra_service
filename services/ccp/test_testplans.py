@@ -451,10 +451,19 @@ for doc, why in (
         check(f'reject: {why}', False)
     except testplans.PlanError:
         check(f'reject: {why}', True)
+opt = testplans.validate(shell_step(metrics={'rate': {'min': 5, 'optional': True}}), SRC_R)['steps'][0]
+check('an optional metric that is not reported does not fail the step; a reported one is still checked',
+      testrun.shell_verdict(opt, 0, 'nothing') == (True, 'exit code 0')
+      and testrun.shell_verdict(opt, 0, 'CCP_METRIC rate 2')[0] is False)
+try:
+    testplans.validate(shell_step(metrics={'rate': {'min': 5, 'optional': 'yes'}}), SRC_R)
+    check('reject: optional that is not true/false', False)
+except testplans.PlanError:
+    check('reject: optional that is not true/false', True)
 mp = testplans.load(SRC_R, 'plans/measure.yml')
 rule0 = mp['steps'][0]['pass']['metrics']
 check('metric rules normalised (15% and 15 both mean percent, default: higher is better)',
-      rule0['rate'] == {'min': 5.0, 'max': None, 'spread': 20.0, 'better': 'higher'}
+      rule0['rate'] == {'min': 5.0, 'max': None, 'spread': 20.0, 'better': 'higher', 'optional': False}
       and rule0['temp']['better'] == 'lower', rule0)
 check('pass rule in words names the metric limits',
       'rate: at least 5, no more than 20% below the median' in mp['steps'][0]['expect']

@@ -143,6 +143,7 @@ in a **Measurements** table and with each cell.
           max: 5000         # fail above this
           spread: 15%       # fail when this much worse than comparable units
           better: higher    # higher (default) | lower — which way is "worse"
+          optional: false   # true: a unit that does not report it is not failed
 ```
 
 - `min` / `max` are checked on each unit alone. A metric named in the rule

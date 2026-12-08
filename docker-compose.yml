@@ -261,6 +261,9 @@ services:
       # history the per-unit charts keep
       - CCP_MONITOR_INTERVAL=${CCP_MONITOR_INTERVAL:-60}
       - CCP_MONITOR_RETENTION_HOURS=${CCP_MONITOR_RETENTION_HOURS:-72}
+      # benchmark: TCP port the unit-to-unit network test uses between the
+      # units themselves (it must be open between them, not towards CCP)
+      - CCP_BENCH_NET_PORT=${CCP_BENCH_NET_PORT:-50555}
     healthcheck:
       # in-container port is fixed at 8060; /healthz needs no login
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8060/healthz')\""]

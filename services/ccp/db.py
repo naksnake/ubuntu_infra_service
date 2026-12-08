@@ -142,7 +142,8 @@ CREATE TABLE IF NOT EXISTS test_runs (
     stop_requested INTEGER NOT NULL DEFAULT 0,
     created_by     TEXT NOT NULL DEFAULT '',
     created_at     INTEGER NOT NULL,
-    finished_at    INTEGER
+    finished_at    INTEGER,
+    kind           TEXT NOT NULL DEFAULT 'plan'      -- plan | benchmark
 );
 
 -- One verdict per (unit, step). node_name is a snapshot: history stays
@@ -294,6 +295,12 @@ def init_db():
     if 'topo_source' not in ncols:
         conn.execute("ALTER TABLE nodes ADD COLUMN topo_source TEXT NOT NULL DEFAULT ''")
         conn.execute("UPDATE nodes SET topo_source='hostname' WHERE rack IS NOT NULL")
+        conn.commit()
+
+    # M8 — built-in benchmarks are test runs of their own kind
+    tcols = [r['name'] for r in conn.execute('PRAGMA table_info(test_runs)')]
+    if 'kind' not in tcols:
+        conn.execute("ALTER TABLE test_runs ADD COLUMN kind TEXT NOT NULL DEFAULT 'plan'")
         conn.commit()
 
     # M4–M6 (clusters, Slurm settings) are retired: the Clusters feature was

@@ -550,8 +550,17 @@ management panel for AI/HPC lab clusters (design docs in `docs/ccp/`):
   steps run on every unit in parallel over SSH, playbook steps run once across
   all of them, and each command can reach the other units through
   `$CCP_PEERS` for unit-to-unit tests. The Test runs page shows a pass/fail
-  cell for every unit and step with the reason and saved output. Format and
-  examples: `docs/ccp/verification-plans.md`.
+  cell for every unit and step with the reason and saved output. A step can
+  report numbers (`CCP_METRIC name value unit`) and put limits on them,
+  including "not more than N% worse than the other units with the same
+  hardware". Format and examples: `docs/ccp/verification-plans.md`.
+- **Benchmark** — built-in CPU, memory, disk, GPU and unit-to-unit network
+  tests, run on selected units from the Benchmark page with nothing to
+  install on them. Units with the same hardware are compared with each other
+  and the one that is clearly slower fails, with both numbers in the reason;
+  the network test sends from every unit to the next one, not over loopback.
+  The page keeps the latest figures per unit. Details and limits:
+  `docs/ccp/benchmark.md`.
 - **ClusterShell** — run a shell command across selected nodes/groups/clusters
   in parallel and see per-node output live.
 - **Ansible** — playbooks are developed *outside* CCP and consumed from local

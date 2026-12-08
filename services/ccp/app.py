@@ -35,6 +35,7 @@ import db
 import discovery
 import executor
 import monitor
+import benchmark
 import rack_layout
 import testplans
 import testrun
@@ -85,6 +86,15 @@ def _tstime(ts):
     if not ts:
         return '—'
     return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(int(ts)))
+
+
+@app.template_filter('benchnum')
+def _benchnum(v):
+    """A measured value at a readable precision (matches the run page)."""
+    a = abs(v)
+    if a >= 1000:
+        return f'{v:,.0f}'
+    return f'{v:.0f}' if a >= 100 else f'{v:.1f}' if a >= 10 else f'{v:.2f}' if a >= 1 else f'{v:.3g}'
 
 
 # ── auth / rbac ───────────────────────────────────────────────────────────────
@@ -353,6 +363,19 @@ def testplans_page():
                            usable=[p for p in plans if not p['error']],
                            broken=[p for p in plans if p['error']],
                            configured_dirs=ansible_sources.ANSIBLE_DIRS)
+
+
+@app.route('/benchmark')
+def benchmark_page():
+    runs = [dict(r, **testrun.unit_counts(r['id'])) for r in db.query(
+        "SELECT * FROM test_runs WHERE kind='benchmark' ORDER BY id DESC LIMIT 30")]
+    return render_template('benchmark.html',
+                           nodes=db.query('SELECT * FROM nodes ORDER BY name'),
+                           tests=[dict(key=k, title=t['title'], about=t['about'])
+                                  for k, t in benchmark.TESTS.items()],
+                           spread=benchmark.DEFAULT_SPREAD, runs=runs,
+                           latest=benchmark.latest_by_unit(),
+                           headline=benchmark.HEADLINE)
 
 
 @app.route('/testruns')
@@ -1096,9 +1119,17 @@ def api_start_testrun():
         plan = testplans.load(source, relpath)
     except testplans.PlanError as exc:
         return jsonify({'error': f'plan cannot be used: {exc}'}), 400
+    return _launch_testrun(plan, source, relpath, 'plan', d)
+
+
+def _launch_testrun(plan, source, relpath, kind, d, max_units=None):
+    """Start a validated plan on the units selected in the request body."""
     ids, names, excluded = _selected_nodes(d)
     if not ids:
         return jsonify({'error': _target_error(excluded)}), 400
+    if max_units and len(ids) > max_units:
+        return jsonify({'error': f'the unit-to-unit network test takes at most {max_units} '
+                                 f'units in one run ({len(ids)} selected) — run it rack by rack'}), 400
     # check-then-create under a lock: two requests arriving together must not
     # both find the units free (one worker process, several threads)
     with _testrun_start:
@@ -1108,8 +1139,9 @@ def api_start_testrun():
                                      + ' — wait for that run or stop it first'}), 409
         nodes = db.query('SELECT id, name FROM nodes WHERE id IN (%s) ORDER BY name'
                          % ','.join('?' for _ in ids), tuple(ids))
-        run_id = testrun.create(plan, source, relpath, nodes, session['username'])
-    log_action('testrun.start', f'run {run_id}: {plan["name"]} on {len(ids)} unit(s)')
+        run_id = testrun.create(plan, source, relpath, nodes, session['username'], kind)
+    log_action('benchmark.start' if kind == 'benchmark' else 'testrun.start',
+               f'run {run_id}: {plan["name"]} on {len(ids)} unit(s)')
     try:
         # short target: the unit list lives in the run, and a rack-sized list
         # of names does not fit the job header
@@ -1121,6 +1153,29 @@ def api_start_testrun():
         testrun.abort(run_id, f'the job could not be started: {exc}')
         return jsonify({'error': f'the test run could not be started: {exc}'}), 500
     return jsonify({'run_id': run_id, 'job_id': job_id}), 201
+
+
+@app.route('/api/benchmarks', methods=['POST'])
+@require('operator')
+def api_start_benchmark():
+    """Run built-in benchmark tests ({tests, size, spread}) on the selected
+    units. A benchmark is a test run: the answer names the run to open."""
+    d = request.get_json(force=True) or {}
+    tests = d.get('tests') or []
+    try:
+        plan = benchmark.build_plan(tests, d.get('size') or 'quick',
+                                    d.get('spread', benchmark.DEFAULT_SPREAD))
+    except (benchmark.BenchmarkError, testplans.PlanError) as exc:
+        return jsonify({'error': str(exc)}), 400
+    return _launch_testrun(plan, 'built-in', '', 'benchmark', d,
+                           max_units=benchmark.MAX_RING if 'network' in tests else None)
+
+
+@app.route('/api/benchmarks')
+def api_benchmarks():
+    return jsonify({'latest': benchmark.latest_by_unit(),
+                    'headline': [{'name': n, 'title': t, 'unit': u}
+                                 for n, t, u in benchmark.HEADLINE]})
 
 
 @app.route('/api/testruns/<int:run_id>')

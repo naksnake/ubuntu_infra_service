@@ -32,7 +32,7 @@ DEFAULT_STEP_TIMEOUT = int(os.environ.get('CCP_TEST_STEP_TIMEOUT', '900'))
 
 NA_EXIT_CODE = 77           # a shell step's "does not apply to this unit"
 METRIC_NAME = re.compile(r'[a-z][a-z0-9_]{0,39}\Z')
-_METRIC_KEYS = {'min', 'max', 'spread', 'better'}
+_METRIC_KEYS = {'min', 'max', 'spread', 'better', 'optional'}
 
 _UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 _DURATION = re.compile(r'\s*(\d+)\s*([smhd]?)\s*\Z')
@@ -115,7 +115,11 @@ def _metric_rules(raw, where):
         better = str(rule.get('better') or 'higher')
         if better not in ('higher', 'lower'):
             raise PlanError(f'{field}: better must be "higher" or "lower"')
-        norm = {'min': None, 'max': None, 'spread': None, 'better': better}
+        optional = rule.get('optional', False)
+        if not isinstance(optional, bool):
+            raise PlanError(f'{field}.optional: must be true or false')
+        norm = {'min': None, 'max': None, 'spread': None, 'better': better,
+                'optional': optional}
         for key in ('min', 'max'):
             if rule.get(key) is not None:
                 norm[key] = _number(rule[key], f'{field}.{key}')
