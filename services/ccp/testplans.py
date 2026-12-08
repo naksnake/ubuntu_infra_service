@@ -5,7 +5,8 @@ written outside CCP and consumed read-only (CCP is not an IDE). Each step is
 one of two kinds, both executed by the existing engines:
 
   shell    a command run on every unit in parallel over key SSH; the unit
-           passes on the expected exit code (and optional output patterns)
+           passes on the expected exit code (and optional output patterns and
+           limits on the numbers the command reports as CCP_METRIC lines)
   ansible  a playbook from the same source run once against all units of the
            run (rack level); a unit passes when the play recap reports no
            failed and no unreachable tasks for it
@@ -28,6 +29,10 @@ MAX_PLAN_BYTES = 256 * 1024
 MAX_COMMAND_LEN = 8000
 MAX_TIMEOUT = 7 * 24 * 3600
 DEFAULT_STEP_TIMEOUT = int(os.environ.get('CCP_TEST_STEP_TIMEOUT', '900'))
+
+NA_EXIT_CODE = 77           # a shell step's "does not apply to this unit"
+METRIC_NAME = re.compile(r'[a-z][a-z0-9_]{0,39}\Z')
+_METRIC_KEYS = {'min', 'max', 'spread', 'better'}
 
 _UNITS = {'s': 1, 'm': 60, 'h': 3600, 'd': 86400}
 _DURATION = re.compile(r'\s*(\d+)\s*([smhd]?)\s*\Z')
@@ -86,6 +91,51 @@ def _no_unknown(mapping, allowed, where):
                         f'(allowed: {", ".join(sorted(allowed))})')
 
 
+def _number(value, field):
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise PlanError(f'{field}: must be a number')
+    return float(value)
+
+
+def _metric_rules(raw, where):
+    """Normalise pass.metrics: {name: {min, max, spread, better}}."""
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise PlanError(f'{where}: pass.metrics must be a mapping of metric name to limits')
+    out = {}
+    for name, rule in raw.items():
+        name = str(name)
+        field = f'{where}: pass.metrics.{name}'
+        if not METRIC_NAME.match(name):
+            raise PlanError(f'{field}: a metric name is lower-case letters, digits and _')
+        if not isinstance(rule, dict) or not rule:
+            raise PlanError(f'{field}: needs at least one of min, max, spread')
+        _no_unknown(rule, _METRIC_KEYS, field)
+        better = str(rule.get('better') or 'higher')
+        if better not in ('higher', 'lower'):
+            raise PlanError(f'{field}: better must be "higher" or "lower"')
+        norm = {'min': None, 'max': None, 'spread': None, 'better': better}
+        for key in ('min', 'max'):
+            if rule.get(key) is not None:
+                norm[key] = _number(rule[key], f'{field}.{key}')
+        if rule.get('spread') is not None:
+            text = str(rule['spread']).strip().rstrip('%').strip()
+            try:
+                spread = float(text)
+            except ValueError:
+                raise PlanError(f'{field}.spread: use a percentage such as 15%')
+            if not 0 < spread < 100:
+                raise PlanError(f'{field}.spread: must be between 0 and 100 percent')
+            norm['spread'] = spread
+        if norm['min'] is None and norm['max'] is None and norm['spread'] is None:
+            raise PlanError(f'{field}: needs at least one of min, max, spread')
+        if norm['min'] is not None and norm['max'] is not None and norm['min'] > norm['max']:
+            raise PlanError(f'{field}: min is larger than max')
+        out[name] = norm
+    return out
+
+
 def _step(raw, idx, source):
     where = f'step {idx + 1}'
     if not isinstance(raw, dict):
@@ -114,7 +164,7 @@ def _step(raw, idx, source):
         rule = raw.get('pass') or {}
         if not isinstance(rule, dict):
             raise PlanError(f'{where}: "pass" must be a mapping')
-        unknown = set(rule) - {'exit_code', 'output_match', 'output_not_match'}
+        unknown = set(rule) - {'exit_code', 'output_match', 'output_not_match', 'metrics'}
         if unknown:
             raise PlanError(f'{where}: unknown pass rule {sorted(unknown)[0]!r}')
         code = rule.get('exit_code', 0)
@@ -128,6 +178,7 @@ def _step(raw, idx, source):
             'output_match': _regex(rule.get('output_match'), f'{where}: pass.output_match'),
             'output_not_match': _regex(rule.get('output_not_match'),
                                        f'{where}: pass.output_not_match'),
+            'metrics': _metric_rules(rule.get('metrics'), where),
         }})
     else:
         rel = str(raw.get('playbook') or '').strip()
@@ -159,7 +210,19 @@ def describe(step):
         parts.append(f'output matches /{rule["output_match"]}/')
     if rule['output_not_match']:
         parts.append(f'output does not match /{rule["output_not_match"]}/')
-    return 'The command ends with ' + ', and '.join(parts) + '.'
+    text = 'The command ends with ' + ', and '.join(parts) + '.'
+    for name, r in (rule.get('metrics') or {}).items():
+        limits = []
+        if r['min'] is not None:
+            limits.append(f'at least {r["min"]:g}')
+        if r['max'] is not None:
+            limits.append(f'at most {r["max"]:g}')
+        if r['spread'] is not None:
+            limits.append(f'no more than {r["spread"]:g}% '
+                          f'{"below" if r["better"] == "higher" else "above"} '
+                          f'the median of the other units with the same hardware')
+        text += f' {name}: ' + ', '.join(limits) + '.'
+    return text
 
 
 def validate(doc, source):

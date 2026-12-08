@@ -22,7 +22,19 @@
       <tbody id="m-body"><tr><td class="empty">Loading…</td></tr></tbody>
     </table>
   </div>
-  <small class="muted">Select a cell to see why it passed or failed and the output that was saved with it.</small>
+  <small class="muted">Select a cell to see why it passed or failed and the output that was saved with it.
+  “N/A” means the step does not apply to that unit; it does not count against it.</small>
+</div>
+<div class="card" id="meas-card" hidden>
+  <h2>Measurements</h2>
+  <div style="overflow-x:auto">
+    <table class="mtable">
+      <thead id="meas-head"></thead>
+      <tbody id="meas-body"></tbody>
+    </table>
+  </div>
+  <small class="muted">Each value is set against the median of the other units with the same hardware in this run.
+  A difference of 5% or more is shown under the value; <span class="hicon h-crit" aria-hidden="true">◆</span> marks a value that broke the step's limit.</small>
 </div>
 <div class="card" id="cell-card" hidden>
   <h2 id="cell-title"></h2>
@@ -32,14 +44,70 @@
     <div><label>Exit code</label><div id="cell-exit" class="mono"></div></div>
     <div><label>Took</label><div id="cell-took"></div></div>
   </div>
+  <div id="cell-metrics-box" hidden><label>Measurements</label><div id="cell-metrics" class="mono"></div></div>
   <label>Saved output</label>
   <pre id="cell-out" class="console"></pre>
 </div>
 {% endblock %}
-{% block scripts %}<script>
+{% block scripts %}<script src="{{ url_for('static', filename='charts.js') }}"></script>
+<script>
 const RUN_ID={{ run.id }};
-const WORD={pass:'Pass',fail:'Fail',running:'Running',waiting:'Waiting',skipped:'Skipped'};
+const WORD={pass:'Pass',fail:'Fail',running:'Running',waiting:'Waiting',skipped:'Skipped',na:'N/A'};
 let last=null,picked=null;
+
+function num(v){
+  const a=Math.abs(v);
+  return a>=1000?Math.round(v).toLocaleString('en-US'):a>=100?v.toFixed(0):a>=10?v.toFixed(1):a>=1?v.toFixed(2):Number(v.toPrecision(3)).toString();
+}
+
+// units down, metrics across, grouped by hardware: units are only compared
+// with their own kind, so each kind gets its own block and median row
+function drawMeasurements(ms){
+  const card=document.getElementById('meas-card');
+  card.hidden=!ms.length;
+  if(!ms.length)return;
+  const multi=new Set(ms.map(m=>m.step)).size>1;
+  document.getElementById('meas-head').innerHTML='<tr><th>Unit</th>'+ms.map(m=>
+    '<th class="num" title="'+esc('Step '+(m.step+1)+': '+m.step_name)+'">'+esc(m.name)+
+    (m.unit?' <span class="muted">'+esc(m.unit)+'</span>':'')+
+    (multi?'<span class="mdev">step '+(m.step+1)+'</span>':'')+'</th>').join('')+'</tr>';
+  const units=new Map();
+  ms.forEach((m,i)=>m.values.forEach(v=>{
+    if(!units.has(v.node_id))units.set(v.node_id,{name:v.node_name,cls:v.hw_class,cells:{}});
+    units.get(v.node_id).cells[i]=v;
+  }));
+  const groups=new Map();
+  [...units.values()].sort((a,b)=>a.name.localeCompare(b.name)).forEach(u=>{
+    if(!groups.has(u.cls))groups.set(u.cls,[]);
+    groups.get(u.cls).push(u);
+  });
+  let html='';
+  for(const [cls,list] of groups){
+    html+='<tr class="mclass"><td colspan="'+(ms.length+1)+'">'+
+      (cls?esc(cls):'No hardware scan — these units are not compared')+' · '+list.length+' unit'+(list.length===1?'':'s')+'</td></tr>';
+    html+=list.map(u=>'<tr><td class="mono"><b>'+esc(u.name)+'</b></td>'+ms.map((m,i)=>{
+      const v=u.cells[i];
+      if(!v)return '<td class="num muted">—</td>';
+      let note='';
+      if(v.flagged)note='<span class="mflag"><span class="hicon h-crit" aria-hidden="true">◆</span> '+
+        (v.worse_pct!=null&&v.worse_pct>0?Math.round(v.worse_pct)+'% worse than median':'outside the limit')+'</span>';
+      else if(v.ref!=null&&v.ref!==0){
+        const d=100*(v.value-v.ref)/Math.abs(v.ref);
+        if(Math.abs(d)>=5)note='<span class="mdev">'+(d>0?'+':'−')+Math.abs(d).toFixed(0)+'% vs median</span>';
+      }
+      return '<td class="num">'+num(v.value)+note+'</td>';
+    }).join('')+'</tr>').join('');
+    if(cls&&list.length>1){
+      html+='<tr class="mmedian"><td>Median</td>'+ms.map((m,i)=>{
+        const vals=list.map(u=>u.cells[i]).filter(Boolean).map(v=>v.value).sort((a,b)=>a-b);
+        if(!vals.length)return '<td class="num">—</td>';
+        const h=vals.length>>1;
+        return '<td class="num">'+num(vals.length%2?vals[h]:(vals[h-1]+vals[h])/2)+'</td>';
+      }).join('')+'</tr>';
+    }
+  }
+  document.getElementById('meas-body').innerHTML=html;
+}
 
 function draw(d){
   last=d;
@@ -60,6 +128,7 @@ function draw(d){
       '" title="'+esc(c.detail)+'" onclick="pick('+u.node_id+','+i+')">'+
       esc(WORD[c.status]||c.status)+'</button></td>').join('')+'</tr>').join('')
     ||'<tr><td class="empty">This run has no units.</td></tr>';
+  drawMeasurements(d.measurements||[]);
 }
 
 async function pick(node,step){
@@ -76,6 +145,9 @@ async function pick(node,step){
     document.getElementById('cell-exit').textContent=r.exit_code==null?'—':r.exit_code;
     document.getElementById('cell-took').textContent=
       r.started_at&&r.finished_at?(r.finished_at-r.started_at)+' s':'—';
+    document.getElementById('cell-metrics-box').hidden=!(r.metrics&&r.metrics.length);
+    document.getElementById('cell-metrics').textContent=(r.metrics||[]).map(m=>
+      m.name+' '+num(m.value)+(m.unit?' '+m.unit:'')).join('   ·   ');
     document.getElementById('cell-out').textContent=r.output||'(no output saved)';
   }catch(e){toast(e.message,true);}
 }

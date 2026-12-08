@@ -68,6 +68,42 @@ steps:
   - name: Exits 124 by itself
     run: exit 124
 ''')
+(root / 'plans' / 'measure.yml').write_text('''
+name: Measure
+on_fail: continue
+steps:
+  - name: Throughput
+    run: |
+      case $CCP_UNIT in m-slow) v=60 ;; m-odd) v=10 ;; *) v=100 ;; esac
+      echo "CCP_METRIC rate $v MB/s"
+      echo "CCP_METRIC temp 41.5 C"
+      echo "next=$CCP_NEXT_NAME/$CCP_NEXT gpus=$CCP_GPUS"
+    pass:
+      metrics:
+        rate: {min: 5, spread: 20%}
+        temp: {max: 90, better: lower}
+  - name: GPU only
+    run: |
+      [ "$CCP_GPUS" -gt 0 ] || { echo "no GPU expected here"; exit 77; }
+      echo "CCP_METRIC gpus $CCP_GPUS"
+  - name: Below the floor
+    run: echo "CCP_METRIC rate 3"
+    pass: {metrics: {rate: {min: 5}}}
+  - name: Forgot to report
+    run: "true"
+    pass: {metrics: {rate: {min: 5}}}
+''')
+(root / 'plans' / 'notapplicable.yml').write_text(f'''
+name: Not applicable
+steps:
+  - name: Does not apply
+    run: exit 77
+  - name: Still runs afterwards
+    run: touch {MARK}/na-$CCP_UNIT
+  - name: Here 77 is the expected code
+    run: exit 77
+    pass: {{exit_code: 77}}
+''')
 (root / 'plans' / 'play.yml').write_text('''
 name: With a playbook
 steps:
@@ -158,6 +194,7 @@ print('== plan files ==')
 plans = {p['path']: p for p in testplans.list_plans()}
 check('all plan files listed', set(plans) == {
     'plans/basic.yml', 'plans/keepgoing.yml', 'plans/rules.yml', 'plans/play.yml',
+    'plans/measure.yml', 'plans/notapplicable.yml',
     'plans/remote.yml', 'plans/broken.yml', 'plans/notyaml.yml'}, sorted(plans))
 b = plans['plans/basic.yml']
 check('valid plan normalised', b['error'] == '' and b['name'] == 'Basic check'
@@ -218,7 +255,7 @@ ansible_sources.ANSIBLE_DIRS.append(EXAMPLES)
 shipped = [p for p in testplans.list_plans() if p['source'] == EXAMPLES]
 ansible_sources.ANSIBLE_DIRS.remove(EXAMPLES)
 check('shipped example plans are all valid',
-      len(shipped) == 3 and not any(p['error'] for p in shipped),
+      len(shipped) >= 3 and not any(p['error'] for p in shipped),
       [(p['path'], p['error']) for p in shipped])
 
 print('== run: shell steps, hold on failure, peers ==')
@@ -384,6 +421,121 @@ executor.delete_job(run['job_id'])
 d = admin.get(f'/api/testruns/{rid}').get_json()
 check('job history cleared: results stay, the log link goes',
       d['run']['job_id'] is None and d['units'][1]['cells'][1]['status'] == 'fail', d['run'])
+
+print('== measurements: CCP_METRIC, limits, same-hardware spread, N/A ==')
+pm = testrun.parse_metrics(
+    'noise\nCCP_METRIC rate 12.5 MB/s\nCCP_METRIC Rate 9\nCCP_METRIC rate abc\n'
+    ' CCP_METRIC indented 1\nxCCP_METRIC glued 1\nCCP_METRIC neg -3\n'
+    'CCP_METRIC sci 1.5e3 ops/s\nCCP_METRIC bare 7\nCCP_METRIC rate 14 MB/s\n')
+check('metric lines parsed: value, unit, last value wins, malformed lines ignored',
+      pm == {'rate': (14.0, 'MB/s'), 'neg': (-3.0, ''), 'sci': (1500.0, 'ops/s'),
+             'bare': (7.0, '')}, pm)
+check('at most 50 metrics kept per unit and step',
+      len(testrun.parse_metrics(''.join(f'CCP_METRIC m{i} {i}\n' for i in range(80)))) == 50)
+
+def shell_step(**rule):
+    return {'name': 'n', 'steps': [{'run': 'x', 'pass': rule}]}
+for doc, why in (
+        (shell_step(metrics=['rate']), 'metrics that is a list'),
+        (shell_step(metrics={'Rate': {'min': 1}}), 'metric name with a capital'),
+        (shell_step(metrics={'rate': {}}), 'metric without a limit'),
+        (shell_step(metrics={'rate': {'better': 'lower'}}), 'metric with only "better"'),
+        (shell_step(metrics={'rate': {'min': 'fast'}}), 'limit that is not a number'),
+        (shell_step(metrics={'rate': {'min': 9, 'max': 3}}), 'min above max'),
+        (shell_step(metrics={'rate': {'spread': 'wide'}}), 'spread that is not a percentage'),
+        (shell_step(metrics={'rate': {'spread': 150}}), 'spread of 150%'),
+        (shell_step(metrics={'rate': {'spread': 10, 'better': 'bigger'}}), 'bad "better"'),
+        (shell_step(metrics={'rate': {'minimum': 1}}), 'misspelt limit')):
+    try:
+        testplans.validate(doc, SRC_R)
+        check(f'reject: {why}', False)
+    except testplans.PlanError:
+        check(f'reject: {why}', True)
+mp = testplans.load(SRC_R, 'plans/measure.yml')
+rule0 = mp['steps'][0]['pass']['metrics']
+check('metric rules normalised (15% and 15 both mean percent, default: higher is better)',
+      rule0['rate'] == {'min': 5.0, 'max': None, 'spread': 20.0, 'better': 'higher'}
+      and rule0['temp']['better'] == 'lower', rule0)
+check('pass rule in words names the metric limits',
+      'rate: at least 5, no more than 20% below the median' in mp['steps'][0]['expect']
+      and 'temp: at most 90' in mp['steps'][0]['expect'], mp['steps'][0]['expect'])
+
+def scanned(name, mem_mb=515000, gpus=2, cpu='Xeon 8480'):
+    nid = node(name)
+    db.execute('INSERT INTO hardware (node_id, cpu_model, cpu_cores, mem_mb, gpu_count, '
+               'gpu_model, updated_at) VALUES (?,?,?,?,?,?,?)',
+               (nid, cpu, 112, mem_mb, gpus, 'H100' if gpus else '', int(time.time())))
+    return nid
+ma, mb_, mc = scanned('m-a'), scanned('m-b', mem_mb=515900), scanned('m-c')
+mslow, modd, mnoscan = scanned('m-slow'), scanned('m-odd', mem_mb=128000, gpus=0), node('m-noscan')
+hw = testrun.hardware_of([ma, mb_, modd, mnoscan])
+check('hardware class: same kind matches despite a few MB of difference, others differ',
+      testrun.hw_class(hw[ma]) == testrun.hw_class(hw[mb_]) == 'Xeon 8480 · 112 CPUs · 504 GB · 2× H100'
+      and testrun.hw_class(hw[modd]) == 'Xeon 8480 · 112 CPUs · 128 GB'
+      and testrun.hw_class(hw.get(mnoscan)) == '', (testrun.hw_class(hw[ma]), testrun.hw_class(hw[modd])))
+
+r = admin.post('/api/testruns', headers=ah, json={
+    'source': SRC_R, 'plan': 'plans/measure.yml',
+    'node_ids': [ma, mb_, mc, mslow, modd, mnoscan]})
+mrid = r.get_json()['run_id']
+m = cells(mrid)
+check('units inside the spread pass; limits on a single unit still apply',
+      m['m-a'] == ['pass', 'pass', 'fail', 'fail'] and m['m-b'][0] == 'pass', m)
+slow = result(mrid, 'm-slow', 0)
+check('the one slow unit fails against the median of the others with the same hardware',
+      slow['status'] == 'fail' and slow['exit_code'] == 0
+      and 'rate 60 MB/s is 40% below the median 100 of the 3 other unit(s)' in slow['detail'], dict(slow))
+check('its output is kept when the comparison turns the pass into a fail',
+      'CCP_METRIC rate 60' in slow['output'])
+odd = result(mrid, 'm-odd', 0)
+check('a unit with no equal in the run passes and says the spread was not checked',
+      odd['status'] == 'pass' and 'spread not checked: no other unit with the same hardware' in odd['detail'], odd['detail'])
+check('a unit without a hardware scan passes and says so',
+      'spread not checked: this unit has no hardware scan' in result(mrid, 'm-noscan', 0)['detail'])
+na = result(mrid, 'm-odd', 1)
+check('exit code 77: step does not apply to the unit (N/A with the reason it printed)',
+      na['status'] == 'na' and na['exit_code'] == 77
+      and na['detail'] == 'does not apply to this unit: no GPU expected here', dict(na))
+check('CCP_GPUS carries the GPU count from the hardware scan',
+      'gpus=2' in result(mrid, 'm-a', 0)['output'] and 'gpus=0' in result(mrid, 'm-noscan', 0)['output'])
+check('CCP_NEXT pairs every unit with the next one in name order, as a ring',
+      'next=m-b/127.0.0.1' in result(mrid, 'm-a', 0)['output']
+      and 'next=m-a/127.0.0.1' in result(mrid, 'm-slow', 0)['output'], result(mrid, 'm-slow', 0)['output'])
+check('limit on one value: below the minimum', 'rate 3 is below the minimum 5' in result(mrid, 'm-a', 2)['detail'])
+check('a metric the rule needs but the command did not print fails the step',
+      'did not report rate' in result(mrid, 'm-a', 3)['detail'])
+stored = db.query("SELECT * FROM test_metrics WHERE run_id=? AND node_name='m-a' AND step_idx=0 "
+                  'ORDER BY name', (mrid,))
+check('metrics stored with unit and hardware class',
+      [(x['name'], x['value'], x['unit']) for x in stored] == [('rate', 100.0, 'MB/s'), ('temp', 41.5, 'C')]
+      and stored[0]['hw_class'].endswith('2× H100'), [dict(x) for x in stored])
+mlog = executor.job_log(db.query('SELECT job_id FROM test_runs WHERE id=?', (mrid,), one=True)['job_id'])
+check('job log names the unit the comparison failed',
+      '[ccp] m-slow: FAILED — rate 60 MB/s is 40% below' in mlog and '##STAGE-END## 1/4 FAILED' in mlog
+      and '[m-odd exit 0] does not apply to this unit' in mlog, mlog[-900:])
+d = admin.get(f'/api/testruns/{mrid}').get_json()
+rate = next(x for x in d['measurements'] if x['step'] == 0 and x['name'] == 'rate')
+by = {v['node_name']: v for v in rate['values']}
+check('run summary: each value with its reference, deviation and flag',
+      rate['unit'] == 'MB/s' and rate['rule']['spread'] == 20.0
+      and by['m-slow']['flagged'] and round(by['m-slow']['worse_pct']) == 40 and by['m-slow']['ref'] == 100
+      and not by['m-a']['flagged'] and by['m-a']['worse_pct'] == 0
+      and by['m-odd']['ref'] is None and not by['m-odd']['flagged'], by)
+gp = next(x for x in d['measurements'] if x['name'] == 'gpus')
+check('a metric without a rule is listed, never flagged',
+      gp['rule'] is None and all(not v['flagged'] and v['worse_pct'] is None for v in gp['values']), gp)
+cell = admin.get(f'/api/testruns/{mrid}/result?node_id={ma}&step=0').get_json()
+check('single result carries its measurements',
+      cell['metrics'] == [{'name': 'rate', 'value': 100.0, 'unit': 'MB/s'},
+                          {'name': 'temp', 'value': 41.5, 'unit': 'C'}], cell['metrics'])
+
+r = admin.post('/api/testruns', headers=ah,
+               json={'source': SRC_R, 'plan': 'plans/notapplicable.yml', 'node_ids': [modd]})
+nrid = r.get_json()['run_id']
+check('N/A does not hold the unit or fail the run; an expected exit code 77 is a pass',
+      cells(nrid)['m-odd'] == ['na', 'pass', 'pass'] and os.path.exists(f'{MARK}/na-m-odd')
+      and db.query('SELECT status FROM test_runs WHERE id=?', (nrid,), one=True)['status'] == 'passed'
+      and testrun.unit_counts(nrid) == {'units': 1, 'passed': 1, 'failed': 0}, cells(nrid))
 
 print('== pages ==')
 r = admin.get('/testplans')

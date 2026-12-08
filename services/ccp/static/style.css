@@ -89,6 +89,14 @@ input:focus,select,textarea:focus{outline:none;border-color:var(--accent)}
 .tc-fail{background:rgba(248,81,73,.2);color:#ff9a92}
 .tc-running{background:rgba(76,141,255,.16);color:#8fb7ff}
 .tc-waiting{background:transparent;color:var(--muted);border-color:var(--line)}
+.tc-na{background:transparent;color:var(--muted);border-color:var(--line);border-style:dashed}
+/* measurements: numbers right-aligned; a flagged value says so in words */
+.mtable th,.mtable td{white-space:nowrap}
+.mtable td.num,.mtable th.num{text-align:right;font-variant-numeric:tabular-nums}
+.mtable .mdev{display:block;font-size:11px;color:var(--muted)}
+.mtable .mflag{display:block;font-size:11px;color:var(--ink)}
+.mtable tr.mclass td{background:rgba(255,255,255,.03);font-size:12px;color:var(--muted)}
+.mtable tr.mmedian td{border-top:1px solid var(--line);color:var(--muted)}
 .tc-skipped{background:rgba(210,153,34,.1);color:#e5c15a}
 
 /* node lifecycle states (same palette across Nodes, Rack View, Dashboard) */

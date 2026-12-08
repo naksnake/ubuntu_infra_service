@@ -62,6 +62,8 @@ steps:
       exit_code: 0               # default 0
       output_match: '^\s*0\s*$'  # optional regex the output must contain
       output_not_match: 'error'  # optional regex the output must not contain
+      metrics:                   # optional limits on numbers the step reports
+        disk_write: {min: 400, spread: 15%}
 
   - name: OS baseline            # ansible step: one run across all units
     playbook: playbooks/os-baseline.yml    # relative to the source directory
@@ -95,6 +97,9 @@ Every shell step sees these variables:
 | `CCP_ADDR` | this unit's address |
 | `CCP_PEERS` | addresses of the other units still in the run, space separated |
 | `CCP_PEER_NAMES` | their names |
+| `CCP_NEXT` | address of the next unit in the run (name order, the last unit's next is the first) |
+| `CCP_NEXT_NAME` | its name; both are empty when the unit is alone |
+| `CCP_GPUS` | number of GPUs the hardware scan found on this unit (0 if none or not scanned) |
 
 So a network step can test real links between units instead of loopback:
 
@@ -106,15 +111,74 @@ So a network step can test real links between units instead of loopback:
       done
 ```
 
+`CCP_NEXT` gives every unit exactly one partner, so a pairwise test (unit 1 →
+unit 2 → … → unit 1) covers every unit's link once in each direction without
+all units loading one target at the same time.
+
 A step that needs coordination across units (one server, many clients) is
 better written as an ansible step, where the playbook sees all units at once.
+
+### Measurements
+
+A shell step reports a number by printing a line of its own:
+
+```
+CCP_METRIC <name> <value> [unit]
+```
+
+`name` is lower-case letters, digits and `_`; `value` is a plain number; the
+unit is free text (up to 24 characters). Up to 50 metrics per unit and step
+are kept; a name printed twice keeps its last value. The run page shows them
+in a **Measurements** table and with each cell.
+
+```yaml
+  - name: Disk write speed
+    run: |
+      mbps=$(...)                      # measure
+      echo "CCP_METRIC disk_write $mbps MB/s"
+    pass:
+      metrics:
+        disk_write:
+          min: 400          # fail below this
+          max: 5000         # fail above this
+          spread: 15%       # fail when this much worse than comparable units
+          better: higher    # higher (default) | lower — which way is "worse"
+```
+
+- `min` / `max` are checked on each unit alone. A metric named in the rule
+  that the command did not print fails the step.
+- `spread` is checked after every unit has finished the step: the unit's
+  value is compared with the **median of the other units with the same
+  hardware** in the run (same CPU model and count, memory size, GPU count and
+  model, from the hardware scan). A unit that is more than `spread` percent
+  worse fails, with both numbers in the reason. This is the check that finds
+  the one slow unit among identical machines without anyone having to know
+  the "right" number in advance.
+- A unit with no equal in the run, or without a hardware scan, is not
+  compared; its result says "spread not checked" and why. Run a hardware scan
+  before a comparison run.
+
+### A step that does not apply
+
+A shell step that ends with **exit code 77** does not apply to that unit: the
+cell reads **N/A**, with the last line the command printed as the reason. N/A
+does not count against the unit, does not hold it, and does not fail the run.
+
+```yaml
+  - name: GPU count
+    run: |
+      [ "$CCP_GPUS" -gt 0 ] || { echo "no GPU on this unit"; exit 77; }
+      ...
+```
+
+(If a step's rule says `exit_code: 77`, then 77 is simply its pass code.)
 
 ## Reading a run
 
 The **Test runs** page shows one row per unit and one column per step. Each
-cell is Waiting, Running, Pass, Fail or Skipped; selecting a cell shows the
-pass rule, the reason, the exit code and the saved output (last 8,000
-characters). For an ansible step the saved output is the unit's failed tasks
+cell is Waiting, Running, Pass, Fail, N/A or Skipped; selecting a cell shows the
+pass rule, the reason, the exit code, the measurements and the saved output
+(last 8,000 characters). For an ansible step the saved output is the unit's failed tasks
 with ansible's message, followed by its recap line. A step that timed out, and
 every ansible step, has no exit code of its own.
 
@@ -132,4 +196,6 @@ job history removes that log; the results in the run stay.
   would end and the step would fail. Power-cycle tests need out-of-band (BMC)
   control, which CCP does not have yet.
 - A shell step holds one SSH session open for its whole duration.
-- There is no comparison against an expected hardware configuration yet.
+- There is no comparison against an expected hardware configuration yet
+  (units are compared with each other, see Measurements).
+- A run in which every step was N/A for a unit counts that unit as passed.

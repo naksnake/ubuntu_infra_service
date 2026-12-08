@@ -1149,7 +1149,8 @@ def api_testrun_result(run_id):
                    'AND step_idx=?', (run_id, node_id, step), one=True)
     if not row:
         return jsonify({'error': 'not found'}), 404
-    return jsonify({k: row[k] for k in row.keys()})
+    return jsonify(dict({k: row[k] for k in row.keys()},
+                        metrics=testrun.cell_metrics(run_id, node_id, step)))
 
 
 @app.route('/api/testruns/<int:run_id>/stop', methods=['POST'])

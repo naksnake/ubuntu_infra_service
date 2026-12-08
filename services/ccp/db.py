@@ -152,7 +152,7 @@ CREATE TABLE IF NOT EXISTS test_results (
     node_id     INTEGER NOT NULL,
     node_name   TEXT NOT NULL,
     step_idx    INTEGER NOT NULL,
-    status      TEXT NOT NULL DEFAULT 'waiting',     -- waiting | running | pass | fail | skipped
+    status      TEXT NOT NULL DEFAULT 'waiting',     -- waiting | running | pass | fail | na | skipped
     exit_code   INTEGER,
     detail      TEXT NOT NULL DEFAULT '',            -- why it passed / failed / was skipped
     output      TEXT NOT NULL DEFAULT '',            -- tail of the step's output
@@ -160,6 +160,21 @@ CREATE TABLE IF NOT EXISTS test_results (
     finished_at INTEGER,
     PRIMARY KEY (run_id, node_id, step_idx)
 );
+
+-- Numbers a test step reported (CCP_METRIC lines). hw_class is a snapshot of
+-- the unit's hardware at run time: units are compared with their own kind.
+CREATE TABLE IF NOT EXISTS test_metrics (
+    run_id      INTEGER NOT NULL REFERENCES test_runs(id) ON DELETE CASCADE,
+    node_id     INTEGER NOT NULL,
+    node_name   TEXT NOT NULL,
+    step_idx    INTEGER NOT NULL,
+    name        TEXT NOT NULL,
+    value       REAL NOT NULL,
+    unit        TEXT NOT NULL DEFAULT '',
+    hw_class    TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (run_id, node_id, step_idx, name)
+);
+CREATE INDEX IF NOT EXISTS idx_test_metrics_node ON test_metrics(node_id, name);
 
 -- Monitoring (see monitor.py): the latest reading and verdict per managed
 -- unit, and a short history of the headline numbers for the charts.
