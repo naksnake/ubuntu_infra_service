@@ -19,10 +19,15 @@ small{color:var(--muted)}
 .brand b{display:block;font-size:15px;line-height:1.1}
 .brand small{font-size:11px;letter-spacing:.14em;text-transform:uppercase}
 .sidebar nav{display:flex;flex-direction:column;gap:2px}
-.sidebar nav a{padding:9px 12px;border-radius:8px;color:var(--muted);font-weight:500}
+.sidebar nav a{padding:7px 12px;border-radius:8px;color:var(--muted);font-weight:500}
 .sidebar nav a:hover{background:var(--panel2);color:var(--ink)}
 .sidebar nav a.active{background:var(--panel2);color:var(--ink);box-shadow:inset 3px 0 0 var(--accent)}
-.nav-sep{margin:14px 12px 4px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#5b6675}
+/* the menu is longer than a short window: the sidebar keeps the window's
+   height, the menu scrolls inside it and the user box stays in view */
+.sidebar{position:sticky;top:0;height:100vh;align-self:flex-start}
+.sidebar nav{overflow-y:auto;min-height:0;flex:1}
+@media print{.sidebar{display:none}}
+.nav-sep{margin:12px 12px 3px;font-size:11px;letter-spacing:.12em;text-transform:uppercase;color:#5b6675}
 .who{margin-top:auto;padding:12px 8px 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:8px}
 .who-name{font-weight:600}
 

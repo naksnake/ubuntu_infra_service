@@ -16,10 +16,17 @@ project charter: P0 first.
 | 7 | ~~Slurm builder~~ | removed 2026-09-10 at the operator's request after repeated lab deployment failures (last commit with it: `f381985`) | — |
 | 8 | ~~Slurm lifecycle~~ | removed together with the builder; the generic pieces it produced (per-host output framing, staged console rendering, job-log download, readable Ansible results) stay | — |
 
-Deferred (documented, not in this iteration): monitoring dashboards &
-capacity views (P3), benchmark framework (P3),
-reports (P3), node "offline" liveness tracking, dnsmasq event push (polling
-is fine at lab scale).
+| 9 | **Test plans and test runs** | `testplans.py` (YAML plans in `<source>/plans/`), `testrun.py` engine as job kind `testrun`; shell and ansible steps, pass rules, hold/continue; unit × step results; Test plans / Test runs pages | P1 |
+| 10 | **Monitoring** | `monitor.py` background sampler over SSH (nothing installed on units); health rules; `node_health`, `node_samples`; Monitoring pages with per-unit charts; health on Dashboard and Rack View | P3 |
+| 11 | **Measurements and Benchmark** | `CCP_METRIC` lines → `test_metrics`; `pass.metrics` min/max and same-hardware `spread`; N/A (exit 77); ring partner `CCP_NEXT`; `benchmark.py` built-in CPU, memory, disk, GPU and unit-to-unit network tests; Benchmark page | P3 |
+| 12 | **Reports** | `reports.py`: verification counts, hardware consistency, printable run and unit reports, CSV / JSON exports; navigation grouped Lab · Verify · Operate · Admin | P3 |
+
+Not built (see the notes at the end of [architecture.md](architecture.md)):
+out-of-band (BMC) power control and power-cycle tests, alerting or
+notifications from monitoring, a GPU compute benchmark, InfiniBand-specific
+tests, comparison against a bill of materials, dnsmasq event push (polling is
+fine at lab scale). Clusters and the Slurm builder and lifecycle were built
+and then removed (phases 5, 7, 8).
 
 ## Risk register
 

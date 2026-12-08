@@ -42,8 +42,9 @@ Companion to [RFC-0001](RFC-0001-lifecycle-platform.md).
 │        │                             │ ansible-playbook                │
 │  ┌─────▼─────────────────────────────▼─────┐                           │
 │  │ SQLite /data/ccp/ccp.db  (WAL)          │                           │
-│  │ users nodes hardware scripts            │                           │
-│  │ jobs files audit                        │                           │
+│  │ users nodes hardware scripts jobs files │                           │
+│  │ audit rack_layout test_runs/_results/   │                           │
+│  │ _metrics node_health node_samples       │                           │
 │  └─────────────────────────────────────────┘                           │
 └───────────────────────────────────────────────────────────────────────┘
      ▲ ro mount                                   ▲ rw mount
@@ -57,8 +58,13 @@ New modules keep `app.py` from growing unbounded:
   monitor parses) and cross-referencing against the nodes table by MAC/IP.
 - `topology.py` — hostname → (rack, sled, role) parsing and validation.
 - `executor.py` — gains job kinds `onboard`, `hwscan`, `hostname`,
-  `filedeploy`, plus `ensure_ssh_key()` (ed25519 keypair generated at
-  startup when missing).
+  `filedeploy`, `testrun`, plus `ensure_ssh_key()` (ed25519 keypair generated
+  at startup when missing).
+- `rack_layout.py` — rack plan files (Excel / CSV / JSON / YAML).
+- `testplans.py`, `testrun.py` — test plans and the run engine.
+- `monitor.py` — background health sampler (its own thread, not a job).
+- `benchmark.py` — built-in benchmark tests, run through `testrun.py`.
+- `reports.py` — read-only views and exports over all of the above.
 
 ## Node lifecycle engine
 
@@ -182,6 +188,48 @@ verdict from the play recap. Every (unit, step) pair is a `test_results` row;
 the plan is snapshotted into `test_runs.plan_json`. Both tables outlive job
 clean-up. A worker restart marks a running run `interrupted` (same reaper as
 jobs). Operator documentation: `verification-plans.md`.
+
+Measurements: a shell step reports numbers as `CCP_METRIC <name> <value>
+[unit]` lines; they are stored in `test_metrics` with a snapshot of the unit's
+hardware class (CPU model and count, installed memory size, GPU count and
+model). A pass rule can limit a metric (`min` / `max`) and set a `spread`:
+after every unit has finished the step, a unit more than that many percent
+worse than the median of the *other* units with the same hardware fails. Exit
+code 77 marks a step as not applicable to a unit (`na`), which neither fails
+nor holds it. Step commands also see `CCP_NEXT` / `CCP_NEXT_NAME` (the next
+unit in name order, as a ring) and `CCP_GPUS`.
+
+## Benchmark
+
+`benchmark.py` holds the built-in tests (CPU, memory, disk, GPU, unit-to-unit
+network) as shell scripts and composes the chosen ones into a test plan — one
+step per test, each measured test with a `spread` rule — which then runs
+through the test-run engine as a run of `kind='benchmark'`. There is no second
+execution path: a benchmark has the run page, job log, stop button and audit
+of any test run. The network test starts a TCP listener on every unit and
+sends from each unit to its `CCP_NEXT`, so traffic crosses real links.
+Operator documentation: `benchmark.md`.
+
+## Reports
+
+`reports.py` only reads: the fleet view (per unit the verdict of its last
+finished test-plan run and of its last benchmark), hardware consistency (per
+hostname role, the configurations found and the units that differ), the run
+report and the unit report, and flat tables for CSV / JSON export. Exports are
+audited. Operator documentation: `reports.md`.
+
+## Not built
+
+- **Out-of-band control (BMC / IPMI / Redfish).** CCP reaches a unit only
+  over SSH, so it cannot power-cycle a unit, read its sensors while the OS is
+  down, or run a reboot test. This needs stored BMC credentials and a design
+  for them; it is not in the charter.
+- **Alerting.** Monitoring shows health; it does not send e-mail or chat
+  messages.
+- **GPU compute benchmark, InfiniBand tests, random-I/O disk tests.** The
+  measurement hook (`CCP_METRIC`) lets a lab add these as plan steps around
+  its own tools.
+- **Clusters and Slurm.** Built, then removed (see above).
 
 ## Sizing and limits
 

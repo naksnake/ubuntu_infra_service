@@ -95,8 +95,38 @@ Path safety: `source` must be one of the configured dirs verbatim;
 `playbook_path` is a validated relative path resolved and containment-checked
 under it (same layered defense as the files API).
 
+## Test plans, test runs, benchmark
+
+| Endpoint | Role | Purpose |
+|---|---|---|
+| `GET /api/testplans` | viewer | plans found in the Ansible sources, each with its steps or the reason it cannot be used |
+| `POST /api/testruns` | operator | `{source, plan, node_ids \| group}` → `201 {run_id, job_id}`; `409` when a unit is already in a running test |
+| `GET /api/testruns/<id>` | viewer | `{run, on_fail, steps, units:[{node_id, name, cells:[{status, detail, exit_code, …}]}], measurements:[{step, name, unit, rule, values:[{node_name, hw_class, value, ref, worse_pct, flagged}]}]}` |
+| `GET /api/testruns/<id>/result?node_id=&step=` | viewer | one cell with its saved output and `metrics` |
+| `POST /api/testruns/<id>/stop` | operator | the step in progress finishes, the rest is skipped |
+| `POST /api/benchmarks` | operator | `{tests:[cpu, memory, disk, gpu, network], size: quick \| thorough, spread, node_ids \| group}` → `201 {run_id, job_id}` (a test run of kind `benchmark`) |
+| `GET /api/benchmarks` | viewer | `{headline, latest}`: the most recent value of every benchmark figure per unit |
+
+Cell statuses: `waiting`, `running`, `pass`, `fail`, `na`, `skipped`. Run
+statuses: `running`, `passed`, `failed`, `stopped`, `interrupted`.
+
+## Monitoring
+
+| Endpoint | Role | Purpose |
+|---|---|---|
+| `GET /api/monitor` | viewer | `{enabled, interval, checked_at, summary, capacity, groups, nodes}` |
+| `GET /api/monitor/nodes/<id>?hours=` | viewer | latest reading and the sample history of one unit |
+| `POST /api/monitor/refresh` | operator | probe every managed unit now (`202`) |
+
+## Reports (downloads)
+
+All viewer, all audited as `report.export`:
+`GET /reports/inventory.csv`, `/reports/inventory.json`,
+`/reports/runs/<id>/results.csv`, `/reports/runs/<id>/measurements.csv`,
+`/reports/runs/<id>/report.json`. Columns are listed in `reports.md`.
+
 ## Job kinds
 
 `jobs.kind` values after the redesign: `shell`, `ansible`, `onboard`,
-`hwscan`, `hostname`, `filedeploy`. The generic job
+`hwscan`, `hostname`, `filedeploy`, `testrun` (test plans and benchmarks). The generic job
 endpoints (`GET/DELETE /api/jobs/<id>`) are unchanged and cover all kinds.

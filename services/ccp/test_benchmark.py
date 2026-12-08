@@ -178,6 +178,28 @@ check('the other direction of the ring still passes',
       result(link, 'bm-far', 0)['status'] == 'pass', dict(result(link, 'bm-far', 0)))
 db.execute('DELETE FROM nodes WHERE id=?', (far,))
 
+print('== over the SSH command line ==')
+# No sshd here: a stand-in ssh that runs the remote command line locally (as
+# the remote shell would), so the quoting of the long scripts is exercised.
+(BIN / 'ssh').write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > {TMP}/ssh.argv\n'
+                         'for last; do :; done\nexec /bin/sh -c "$last"\n')
+os.chmod(BIN / 'ssh', 0o755)
+s1, s2 = unit('bm-ssh1'), unit('bm-ssh2')
+db.execute("UPDATE nodes SET conn='ssh' WHERE id IN (?,?)", (s1, s2))
+r = admin.post('/api/benchmarks', headers=ah, json={
+    'tests': ['cpu', 'memory', 'disk', 'network'], 'spread': 90, 'node_ids': [s1, s2]})
+srid = r.get_json()['run_id']
+check('all four scripts survive the SSH command line and pass on both units',
+      cells(srid) == {'bm-ssh1': ['pass'] * 4, 'bm-ssh2': ['pass'] * 4},
+      [cells(srid), result(srid, 'bm-ssh1', 3)['output'][-400:]])
+argv = pathlib.Path(f'{TMP}/ssh.argv').read_text()
+check('the unit is reached with the CCP key as the node user, command wrapped in timeout',
+      'root@127.0.0.1' in argv and f'{TMP}/ssh/id_ccp' in argv and 'timeout -k 10 120 /bin/sh -c' in argv,
+      argv[:400])
+check('network figures stored for the ssh units', metrics(srid, 'bm-ssh1').get('net_throughput', 0) > 0)
+db.execute('DELETE FROM nodes WHERE id IN (?,?)', (s1, s2))
+os.remove(BIN / 'ssh')
+
 print('== GPU checks and the slow unit, against stand-ins ==')
 (BIN / 'nvidia-smi').write_text('''#!/bin/sh
 row() { echo "$1, NVIDIA H100, $2, 16, $3, 81559"; }

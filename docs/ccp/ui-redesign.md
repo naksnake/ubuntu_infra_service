@@ -9,18 +9,30 @@ workflow, not technology.
 
 ```
 Dashboard
-Discovery        ← new: DHCP leases → import → onboard
-Nodes            ← redesigned: lifecycle-centric inventory
-Rack View        ← new: auto-generated from hostname topology
+── Lab ──
+Discovery        ← DHCP leases → import → onboard
+Nodes            ← lifecycle-centric inventory
+Rack View        ← auto-generated from hostname topology / rack layout file
+Monitoring       ← health, capacity, per-unit charts
+── Verify ──
+Test plans       ← YAML plans from the Ansible sources
+Test runs        ← unit × step results
+Benchmark        ← built-in CPU / memory / disk / GPU / network tests
+Reports          ← verification counts, hardware consistency, exports
+── Operate ──
 ClusterShell
-Ansible          ← redesigned: filesystem sources + inline fallback
-Jobs
+Ansible          ← filesystem sources + inline fallback
 Scripts          ← shell snippets only; playbook editing deprecated
+Deploy files
 Files
+Jobs
 ── Admin ──
 Users
 Audit Log
 ```
+
+The groups follow what an operator is doing: bringing units into the lab,
+proving they are good, then working on them.
 
 ## Page-by-page
 

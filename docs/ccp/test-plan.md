@@ -50,6 +50,34 @@ Removed with the Clusters feature (2026-09-10); `test_clusters.py` deleted.
 Removed with the Slurm builder (2026-09-10); `test_slurm*.py` were deleted in
 the same commit.
 
+### Test plans and measurements (`test_testplans.py`)
+- Plan parsing and validation (unknown keys, path containment, metric rules).
+- Engine on local units: exit-code and output rules, hold / continue,
+  timeout kills the command and keeps its output, ansible step judged from
+  the recap, ssh + sudo command line through a stand-in `ssh`.
+- `CCP_METRIC` parsing, min / max, same-hardware spread (one slow unit among
+  four), N/A, `CCP_NEXT` ring, `CCP_GPUS`.
+- API: RBAC, busy units, stop, start failure; restart reaper.
+
+### Monitoring (`test_monitoring.py`)
+- Probe parsing, health rules, real probe of a local unit, unreachable ssh
+  unit, storage and pruning, API RBAC, pages.
+
+### Benchmark (`test_benchmark.py`)
+- Plan composition and request validation, RBAC, ring size limit.
+- Real runs on local units: CPU / memory / disk figures, temp files removed,
+  network test over real TCP sockets between two units, a broken link fails
+  only its own direction, single unit is N/A.
+- GPU checks against a stand-in `nvidia-smi` (missing GPU, reduced PCIe
+  link); a slowed-down unit fails against identical units.
+- Latest result per unit; pages.
+
+### Reports (`test_reports.py`)
+- Fleet verdicts (last finished run wins, running runs ignored, benchmarks
+  separate), hardware consistency (odd unit named with the difference).
+- Run and unit reports; CSV writer (formula guard), every export, audit,
+  login required.
+
 ## Regression
 - `test_userfiles.py` (existing 64 checks) must stay green every phase.
 
@@ -70,14 +98,31 @@ the same commit.
    job log shows one collapsible per host.
 9. Job history/audit shows every step with the acting user; no password
    anywhere in `/data/ccp`.
+10. Monitoring: every managed node shows a reading within a minute; power a
+    node off → Unreachable on Monitoring, Dashboard and Rack View; GPU
+    utilisation / temperature match `nvidia-smi` on the node.
+11. Test plan on two or more real nodes over SSH: pass / fail cells match
+    what the commands do on the nodes; a timed-out step leaves no process
+    behind on the node (`pgrep`).
+12. Benchmark (quick) on two or more identical nodes: figures are plausible
+    for the hardware; network figure is near the link speed; nothing left in
+    `/var/tmp` or `/dev/shm`; port `CCP_BENCH_NET_PORT` closed between nodes →
+    the network test fails naming the node and the port.
+13. Reports: counts match the Test runs page; inventory CSV opens in a
+    spreadsheet with correct columns; print preview of a run report is
+    readable on white.
+
+Items 10–13 have **not** been run on real hardware by the automated suite:
+it has no SSH server and no GPU, and exercises these paths on local units
+with stand-ins.
 
 ## How to run
 
 ```bash
 cd services/ccp
-for t in test_userfiles test_lifecycle test_discovery test_hardware \
-         test_topology test_ansible_sources test_filedeploy \
-         test_jobs_cleanup; do python3 $t.py || exit 1; done
+for t in test_*.py; do python3 $t || exit 1; done
 ```
 
-(Tests require only Flask; executor SSH calls are stubbed.)
+(Tests require Flask and PyYAML; SSH is a stand-in, local units run through
+`/bin/sh`. `test_benchmark.py` takes about a minute: it waits out a real
+connection failure.)
