@@ -161,6 +161,31 @@ CREATE TABLE IF NOT EXISTS test_results (
     PRIMARY KEY (run_id, node_id, step_idx)
 );
 
+-- Monitoring (see monitor.py): the latest reading and verdict per managed
+-- unit, and a short history of the headline numbers for the charts.
+CREATE TABLE IF NOT EXISTS node_health (
+    node_id      INTEGER PRIMARY KEY REFERENCES nodes(id) ON DELETE CASCADE,
+    checked_at   INTEGER NOT NULL,
+    status       TEXT NOT NULL,                  -- ok | warn | crit | down
+    issues       TEXT NOT NULL DEFAULT '',       -- one reason per line
+    metrics_json TEXT NOT NULL DEFAULT '{}',
+    since        INTEGER NOT NULL                -- when this status began
+);
+CREATE TABLE IF NOT EXISTS node_samples (
+    node_id     INTEGER NOT NULL REFERENCES nodes(id) ON DELETE CASCADE,
+    ts          INTEGER NOT NULL,
+    up          INTEGER NOT NULL,
+    cpu_pct     REAL,
+    mem_pct     REAL,
+    disk_pct    REAL,
+    load1       REAL,
+    gpu_util    REAL,
+    gpu_mem_pct REAL,
+    gpu_temp    REAL,
+    gpu_power   REAL,
+    PRIMARY KEY (node_id, ts)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS audit (
     id       INTEGER PRIMARY KEY AUTOINCREMENT,
     ts       INTEGER NOT NULL,

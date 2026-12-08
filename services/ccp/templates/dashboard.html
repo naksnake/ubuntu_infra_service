@@ -18,6 +18,25 @@ lab network {{ 'are' if new_systems != 1 else 'is' }} not in the inventory yet �
     <div class="n" style="color:#ff9a92">{{ lifecycle.failed }}</div><div class="l">Failed</div></a>
 </div>
 
+<div class="card">
+  <h2>Health of managed units <a class="btn btn-ghost btn-sm" style="float:right" href="{{ url_for('monitoring_page') }}">Monitoring →</a></h2>
+  {% if health.total %}
+  <div class="healthline">
+    {% for key, icon, word in (('ok','●','Healthy'), ('warn','▲','Warning'), ('crit','◆','Critical'), ('down','✕','Unreachable'), ('unknown','○','No reading yet')) %}
+    {% if health[key] or key in ('ok', 'down') %}
+    <span><b>{{ health[key] }}</b> <span class="hmark h-{{ key }}"><span class="hicon" aria-hidden="true">{{ icon }}</span>{{ word }}</span></span>
+    {% endif %}
+    {% endfor %}
+  </div>
+  <small class="muted">{{ capacity.cpus_busy }} of {{ capacity.cpus }} CPUs busy
+    {% if capacity.gpus %} · {{ capacity.gpus_busy }} of {{ capacity.gpus }} GPUs busy{% endif %}
+    · {{ capacity.idle_units }} unit{{ 's' if capacity.idle_units != 1 }} idle
+    {% if not monitoring_on %} · automatic monitoring is off{% endif %}</small>
+  {% else %}
+  <div class="muted">No managed units yet — health appears here once a unit is onboarded.</div>
+  {% endif %}
+</div>
+
 <div class="grid cols-4">
   <div class="stat"><div class="n">{{ stats.jobs }}</div><div class="l">Total jobs</div></div>
   <div class="stat"><div class="n">{{ stats.running }}</div><div class="l">Running now</div></div>

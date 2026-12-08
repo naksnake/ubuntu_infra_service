@@ -1,0 +1,123 @@
+{% extends "base.html" %}
+{% block title %}Monitoring{% endblock %}
+{% block heading %}Monitoring{% endblock %}
+{% block actions %}<span class="muted" id="mon-age"></span>
+<button class="btn btn-ghost btn-sm" id="mon-refresh" onclick="checkNow()" {{ 'disabled' if not role_ok('operator') }}>Check now</button>{% endblock %}
+{% block body %}
+{% if interval <= 0 %}
+<div class="warnbox">Automatic monitoring is switched off (<span class="mono">CCP_MONITOR_INTERVAL=0</span>).
+Readings below only change when someone presses “Check now”.</div>
+{% endif %}
+
+<div class="grid cols-4" id="mon-tiles"></div>
+
+<div class="grid cols-2">
+  <div class="card">
+    <h2>Capacity in use</h2>
+    <div id="mon-capacity" class="meterlist"></div>
+    <small class="muted" id="mon-capnote"></small>
+  </div>
+  <div class="card">
+    <h2>By group</h2>
+    <div style="overflow-x:auto">
+      <table>
+        <thead><tr><th>Group</th><th>Status</th><th>Units up</th><th>CPUs busy</th><th>Memory</th><th>GPUs busy</th></tr></thead>
+        <tbody id="mon-groups"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="filterrow">
+    <h2 style="margin:0">Units</h2>
+    <select id="f-status" onchange="draw()" aria-label="Filter by status">
+      <option value="">All statuses</option>
+      <option value="attention">Needs attention</option>
+      <option value="ok">Healthy</option>
+      <option value="warn">Warning</option>
+      <option value="crit">Critical</option>
+      <option value="down">Unreachable</option>
+    </select>
+    <select id="f-group" onchange="draw()" aria-label="Filter by group"><option value="">All groups</option></select>
+    <input id="f-text" oninput="draw()" placeholder="Filter by name" aria-label="Filter by name">
+  </div>
+  <div style="overflow-x:auto">
+    <table class="montable">
+      <thead><tr><th>Status</th><th>Unit</th><th>CPU</th><th>Memory</th><th>Fullest disk</th><th>GPU</th><th>Load</th><th>Up for</th></tr></thead>
+      <tbody id="mon-nodes"><tr><td colspan="8" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='charts.js') }}"></script>
+<script>
+let data=null,timer=null;
+const TILES=[['ok','Healthy'],['warn','Warning'],['crit','Critical'],['down','Unreachable']];
+
+function draw(){
+  const d=data;if(!d)return;
+  const s=d.summary;
+  document.getElementById('mon-tiles').innerHTML=TILES.map(([k,word])=>
+    '<a class="stat" href="#" onclick="document.getElementById(\'f-status\').value=\''+k+'\';draw();return false">'+
+    '<div class="n">'+s[k]+'</div><div class="l">'+healthMark(k,true)+' '+word+'</div></a>').join('');
+  document.getElementById('mon-age').textContent=d.checked_at
+    ?'Checked '+fmtDuration(d.now-d.checked_at)+' ago'+(d.interval?' · every '+fmtDuration(d.interval):'')
+    :'No readings yet';
+
+  const c=d.capacity,pct=(a,b)=>b?100*a/b:null;
+  const rows=[['CPUs busy',pct(c.cpus_busy,c.cpus),c.cpus_busy+' of '+c.cpus],
+              ['Memory used',pct(c.mem_used_mb,c.mem_total_mb),fmtMem(c.mem_used_mb)+' of '+fmtMem(c.mem_total_mb)]];
+  if(c.gpus)rows.push(['GPUs busy',pct(c.gpus_busy,c.gpus),c.gpus_busy+' of '+c.gpus]);
+  document.getElementById('mon-capacity').innerHTML=rows.map(r=>
+    '<div class="meteritem"><span class="metername">'+r[0]+'</span>'+meter(r[1]==null?0:r[1],null,r[2])+'</div>').join('');
+  document.getElementById('mon-capnote').textContent=
+    c.up+' of '+c.units+' units answering · '+c.idle_units+' idle'+
+    (c.gpu_power?' · GPUs drawing '+(c.gpu_power>=1000?(c.gpu_power/1000).toFixed(1)+' kW':c.gpu_power+' W'):'')+
+    (s.unknown?' · '+s.unknown+' without a current reading':'');
+
+  document.getElementById('mon-groups').innerHTML=d.groups.map(g=>
+    '<tr><td><b>'+esc(g.name)+'</b></td><td>'+healthMark(g.worst)+'</td><td>'+g.up+' of '+g.units+'</td>'+
+    '<td>'+meter(pct(g.cpus_busy,g.cpus),null,g.cpus_busy+' of '+g.cpus)+'</td>'+
+    '<td>'+meter(pct(g.mem_used_mb,g.mem_total_mb),null,fmtMem(g.mem_used_mb)+' of '+fmtMem(g.mem_total_mb))+'</td>'+
+    '<td>'+(g.gpus?meter(pct(g.gpus_busy,g.gpus),null,g.gpus_busy+' of '+g.gpus):'<span class="muted">no GPUs</span>')+'</td></tr>').join('')
+    ||'<tr><td colspan="6" class="empty">No managed units yet.</td></tr>';
+
+  const gsel=document.getElementById('f-group'),cur=gsel.value;
+  gsel.innerHTML='<option value="">All groups</option>'+d.groups.map(g=>
+    '<option'+(g.name===cur?' selected':'')+'>'+esc(g.name)+'</option>').join('');
+  const fs=document.getElementById('f-status').value,ft=document.getElementById('f-text').value.trim().toLowerCase();
+  const list=d.nodes.filter(n=>
+    (!fs||(fs==='attention'?n.status!=='ok':n.status===fs))&&
+    (!cur||(n.groups.length?n.groups:['ungrouped']).includes(cur))&&
+    (!ft||n.name.toLowerCase().includes(ft)));
+  document.getElementById('mon-nodes').innerHTML=list.map(n=>{
+    const gpu=n.gpu_count
+      ?meter(n.gpu_util,null,(n.gpu_util==null?'—':Math.round(n.gpu_util)+'%'))+
+        '<div class="statehint">'+n.gpu_count+'× '+
+        (n.gpu_temp!=null?' · '+Math.round(n.gpu_temp)+' °C':'')+
+        (n.gpu_power!=null?' · '+Math.round(n.gpu_power)+' W':'')+'</div>'
+      :'<span class="muted">—</span>';
+    return '<tr><td class="nowrap">'+healthMark(n.status)+'</td>'+
+      '<td><a href="/monitoring/'+n.id+'"><b>'+esc(n.name)+'</b></a><div class="statehint mono">'+esc(n.address)+'</div>'+
+      (n.issues.length?'<div class="monissue">'+n.issues.map(esc).join('<br>')+'</div>':'')+'</td>'+
+      '<td>'+meter(n.cpu_pct,null)+'</td><td>'+meter(n.mem_pct,[90,97])+'</td><td>'+meter(n.disk_pct,[85,95])+'</td>'+
+      '<td>'+gpu+'</td><td class="mono">'+(n.load1==null?'—':n.load1.toFixed(2))+'</td>'+
+      '<td class="nowrap">'+fmtDuration(n.uptime_s)+'</td></tr>';
+  }).join('')||'<tr><td colspan="8" class="empty">'+(d.nodes.length?'No unit matches the filter.'
+    :'No managed units yet — onboard some on the Nodes page.')+'</td></tr>';
+}
+
+async function tick(){
+  clearTimeout(timer);
+  try{data=await api('GET','/api/monitor');draw();}catch(e){toast(e.message,true);}
+  timer=setTimeout(tick,10000);
+}
+async function checkNow(){
+  const b=document.getElementById('mon-refresh');b.disabled=true;
+  try{await api('POST','/api/monitor/refresh');toast('Checking every unit…');setTimeout(tick,3500);}
+  catch(e){toast(e.message,true);}
+  setTimeout(()=>{b.disabled=false;},4000);
+}
+tick();
+</script>{% endblock %}

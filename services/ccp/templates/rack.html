@@ -67,12 +67,18 @@ rack 0, sled 1, role gpu).</p>
         <span class="sled-no">{{ n.sled if n.sled is not none else '–' }}</span>
         <b>{{ n.name }}</b>
         {% if n.role %}<span class="pill">{{ n.role }}</span>{% endif %}
+        {% if n.health %}{% set hs = n.health.status %}
+        <span class="hmark h-{{ hs }} sled-health" title="{{ {'ok':'Healthy','warn':'Warning','crit':'Critical','down':'Unreachable','unknown':'No reading yet'}[hs] }}{% if n.health.issues %} — {{ n.health.issues|join('; ') }}{% endif %}"><span class="hicon" aria-hidden="true">{{ {'ok':'●','warn':'▲','crit':'◆','down':'✕','unknown':'○'}[hs] }}</span>{% if hs != 'ok' %}{{ {'warn':'Warning','crit':'Critical','down':'Unreachable','unknown':'No reading'}[hs] }}{% else %}<span class="sr">Healthy</span>{% endif %}</span>
+        {% endif %}
       </div>
       <div class="sled-sub mono">
         {{ n.address }}
         {% if n.cpu_cores %} · {{ n.cpu_cores }}c · {{ ((n.mem_mb or 0)/1024)|round(0)|int }}G{% endif %}
         {% if n.gpu_count %} · {{ n.gpu_count }}× GPU{% endif %}
       </div>
+      {% if n.health and n.health.status in ('ok', 'warn', 'crit') and n.health.cpu_pct is not none %}
+      <div class="sled-sub">CPU {{ n.health.cpu_pct|round(0)|int }}%{% if n.health.mem_pct is not none %} · memory {{ n.health.mem_pct|round(0)|int }}%{% endif %}{% if n.health.gpu_util is not none %} · GPU {{ n.health.gpu_util|round(0)|int }}%{% endif %}</div>
+      {% endif %}
       {% if n.planned_name %}
       <div class="sled-sub">planned name <span class="mono">{{ n.planned_name }}</span>
         {% if role_ok('operator') and n.state == 'managed' and n.conn != 'local' %}

@@ -535,6 +535,15 @@ management panel for AI/HPC lab clusters (design docs in `docs/ccp/`):
   the current layout in any of the three formats.
 - **Deploy files** — push staged files to groups or individual nodes with one
   click (Ansible copy or `clush --copy`), with per-host results.
+- **Monitoring** — every managed node is probed once a minute over SSH
+  (nothing to install on the node): reachable or not, CPU, memory, disks,
+  load, and per-GPU utilisation, temperature and power from `nvidia-smi`. The
+  Monitoring page shows counts per status, capacity in use, a roll-up per
+  group and a row per node; each node has charts of the last hours. A full
+  disk, a hot GPU, failed systemd units or a GPU that stops answering turn a
+  node to Warning or Critical with the reason spelled out. The dashboard and
+  the rack view show the same status. `CCP_MONITOR_INTERVAL` (seconds, 0 =
+  off) and `CCP_MONITOR_RETENTION_HOURS` tune it.
 - **Test plans and test runs** — a test plan is a YAML file of ordered steps
   in a `plans/` folder of an Ansible source directory (written outside CCP,
   like playbooks). Start it on selected units from the Test plans page: shell

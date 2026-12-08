@@ -34,6 +34,7 @@ import ansible_sources
 import db
 import discovery
 import executor
+import monitor
 import rack_layout
 import testplans
 import testrun
@@ -73,6 +74,7 @@ _RANK = {r: i for i, r in enumerate(ROLES)}
 db.init_db()
 executor.ensure_ssh_key()   # CCP's ed25519 identity, installed by onboarding
 ansible_sources.ensure_default_dirs()
+monitor.start()             # background health sampler (CCP_MONITOR_INTERVAL)
 
 # node lifecycle states (see docs/ccp/RFC-0001-lifecycle-platform.md §4)
 NODE_STATES = ('discovered', 'onboarding', 'managed', 'failed', 'unverified')
@@ -224,7 +226,10 @@ def dashboard():
     jobs = db.query('SELECT COUNT(*) AS c FROM jobs')[0]['c']
     running = db.query("SELECT COUNT(*) AS c FROM jobs WHERE status='running'")[0]['c']
     recent = db.query('SELECT * FROM jobs ORDER BY id DESC LIMIT 8')
+    mon = monitor.overview()
     return render_template('dashboard.html', lifecycle=lifecycle,
+                           health=mon['summary'], capacity=mon['capacity'],
+                           monitoring_on=mon['enabled'],
                            new_systems=discovery.new_system_count(),
                            stats={'jobs': jobs, 'running': running},
                            recent=recent)
@@ -269,6 +274,7 @@ def rack_page():
     nodes = db.query(
         'SELECT n.*, h.gpu_count, h.gpu_model, h.cpu_cores, h.mem_mb '
         'FROM nodes n LEFT JOIN hardware h ON h.node_id = n.id ORDER BY n.name')
+    health = {n['id']: n for n in monitor.overview()['nodes']}
     layout = rack_layout.load()
     idx = rack_layout.index(layout)
     matched = set()
@@ -276,6 +282,7 @@ def rack_page():
     unracked = []
     for row in nodes:
         n = dict(row)
+        n['health'] = health.get(n['id'])
         lr = rack_layout.match(idx, n['name'], n['mac'], n['address'])
         if lr:
             matched.add(lr['id'])
@@ -297,6 +304,22 @@ def rack_page():
     return render_template('rack.html', racks=racks, unracked=unracked,
                            layout_meta=rack_layout.meta(),
                            expected=len(layout) - len(matched))
+
+
+@app.route('/monitoring')
+def monitoring_page():
+    return render_template('monitoring.html', interval=monitor.INTERVAL)
+
+
+@app.route('/monitoring/<int:node_id>')
+def monitoring_node_page(node_id):
+    node = db.query('SELECT n.*, h.cpu_model, h.cpu_cores, h.mem_mb, h.gpu_count, '
+                    'h.gpu_model FROM nodes n LEFT JOIN hardware h ON h.node_id = n.id '
+                    'WHERE n.id=?', (node_id,), one=True)
+    if not node:
+        abort(404)
+    return render_template('monitoring_node.html', node=node,
+                           retention=monitor.RETENTION_HOURS)
 
 
 @app.route('/discovery')
@@ -1023,6 +1046,32 @@ def api_run_ansible():
 def api_ansible_sources():
     return jsonify({'sources': ansible_sources.scan_all(),
                     'configured': ansible_sources.ANSIBLE_DIRS})
+
+
+# ── monitoring API ────────────────────────────────────────────────────────────
+
+@app.route('/api/monitor')
+def api_monitor():
+    return jsonify(monitor.overview())
+
+
+@app.route('/api/monitor/nodes/<int:node_id>')
+def api_monitor_node(node_id):
+    if not db.query('SELECT 1 FROM nodes WHERE id=?', (node_id,), one=True):
+        return jsonify({'error': 'not found'}), 404
+    try:
+        hours = int(request.args.get('hours') or 6)
+    except ValueError:
+        return jsonify({'error': 'hours must be a number'}), 400
+    return jsonify(monitor.node_detail(node_id, hours))
+
+
+@app.route('/api/monitor/refresh', methods=['POST'])
+@require('operator')
+def api_monitor_refresh():
+    """Probe every managed unit now instead of waiting for the next round."""
+    monitor.refresh_async()
+    return jsonify({'ok': True}), 202
 
 
 # ── test plans and test runs ─────────────────────────────────────────────────

@@ -1,0 +1,96 @@
+{% extends "base.html" %}
+{% block title %}{{ node.name }} · Monitoring{% endblock %}
+{% block heading %}{{ node.name }}{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('monitoring_page') }}">← Monitoring</a>{% endblock %}
+{% block body %}
+<div class="card">
+  <div class="row">
+    <div><label>Status</label><div id="n-status">—</div><small id="n-since"></small></div>
+    <div><label>Address</label><div class="mono">{{ node.address }}</div></div>
+    <div><label>Hardware</label><div>{% if node.cpu_cores %}{{ node.cpu_cores }} CPUs · {{ ((node.mem_mb or 0)/1024)|round(0)|int }} GB{% if node.gpu_count %} · {{ node.gpu_count }}× {{ node.gpu_model or 'GPU' }}{% endif %}{% else %}not scanned{% endif %}</div></div>
+    <div><label>Up for</label><div id="n-uptime">—</div></div>
+    <div><label>Last checked</label><div id="n-checked">—</div></div>
+  </div>
+  <div id="n-issues"></div>
+</div>
+
+<div class="filterrow">
+  <label for="range" style="margin:0">Period</label>
+  <select id="range" onchange="load()">
+    <option value="1">Last hour</option>
+    <option value="6" selected>Last 6 hours</option>
+    <option value="24">Last 24 hours</option>
+    {% if retention > 24 %}<option value="{{ retention }}">Last {{ (retention/24)|round(0)|int }} days</option>{% endif %}
+  </select>
+</div>
+
+<div class="chartgrid" id="charts"></div>
+
+<div class="grid cols-2">
+  <div class="card" id="gpu-card" hidden>
+    <h2>GPUs now</h2>
+    <div style="overflow-x:auto"><table>
+      <thead><tr><th>#</th><th>Model</th><th>Utilisation</th><th>Memory</th><th>Temperature</th><th>Power</th></tr></thead>
+      <tbody id="gpu-rows"></tbody></table></div>
+  </div>
+  <div class="card">
+    <h2>Filesystems now</h2>
+    <div style="overflow-x:auto"><table>
+      <thead><tr><th>Mounted on</th><th>Used</th><th>Size</th></tr></thead>
+      <tbody id="disk-rows"><tr><td colspan="3" class="empty">No reading yet.</td></tr></tbody></table></div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='charts.js') }}"></script>
+<script>
+const NODE_ID={{ node.id }};
+let timer=null;
+const CHARTS=[['cpu_pct','CPU busy','%',100,0],['mem_pct','Memory used','%',100,0],
+              ['gpu_util','GPU utilisation (average)','%',100,0],['gpu_temp','GPU temperature (hottest)','°C',null,0],
+              ['gpu_power','GPU power (all GPUs)','W',null,0],['load1','Load average (1 min)','',null,2]];
+
+async function load(){
+  clearTimeout(timer);
+  let d;
+  try{d=await api('GET','/api/monitor/nodes/'+NODE_ID+'?hours='+document.getElementById('range').value);}
+  catch(e){toast(e.message,true);timer=setTimeout(load,15000);return;}
+  const h=d.health,m=h?h.metrics:{};
+  document.getElementById('n-status').innerHTML=healthMark(h?h.status:'unknown');
+  document.getElementById('n-since').textContent=h?'for '+fmtDuration(Date.now()/1000-h.since):'';
+  document.getElementById('n-uptime').textContent=fmtDuration(m.uptime_s);
+  document.getElementById('n-checked').textContent=h?fmtTime(h.checked_at):'never';
+  document.getElementById('n-issues').innerHTML=h&&h.issues.length
+    ?'<div class="warnbox" style="margin:14px 0 0">'+h.issues.map(esc).join('<br>')+'</div>':'';
+
+  const box=document.getElementById('charts');
+  const shown=CHARTS.filter(([key])=>!key.startsWith('gpu_')||d.samples.some(s=>s[key]!=null));
+  // every card first, charts second: a chart sizes itself to its card, and
+  // the cards only have their final width once all of them are in the grid
+  shown.forEach(([key])=>{
+    if(document.getElementById('ch-'+key))return;
+    const el=document.createElement('div');el.id='ch-'+key;el.className='card';box.appendChild(el);
+  });
+  shown.forEach(([key,title,unit,max,digits])=>{
+    const el=document.getElementById('ch-'+key),open=el.querySelector('details')?.open;
+    lineChart(el,{title,unit,max,digits,points:d.samples.map(s=>({t:s.ts,v:s.up?s[key]:null}))});
+    if(open)el.querySelector('details').open=true;
+  });
+  if(!box.children.length)box.innerHTML='<div class="card"><div class="empty">No readings stored for this unit yet.</div></div>';
+
+  const gpus=m.gpus||[];
+  document.getElementById('gpu-card').hidden=!gpus.length;
+  document.getElementById('gpu-rows').innerHTML=gpus.map(g=>
+    '<tr><td>'+esc(g.index)+'</td><td>'+esc(g.name)+'</td><td>'+meter(g.util,null)+'</td>'+
+    '<td>'+(g.mem_total?meter(100*g.mem_used/g.mem_total,null,Math.round(g.mem_used/1024)+' of '+Math.round(g.mem_total/1024)+' GB'):'—')+'</td>'+
+    '<td>'+(g.temp==null?'—':Math.round(g.temp)+' °C'+(g.temp>=85?' <span class="hicon h-'+(g.temp>=92?'crit':'warn')+'">'+(g.temp>=92?'◆':'▲')+'</span>':''))+'</td>'+
+    '<td>'+(g.power==null?'—':Math.round(g.power)+' W')+'</td></tr>').join('');
+  const disks=m.disks||[];
+  if(disks.length)document.getElementById('disk-rows').innerHTML=disks.map(x=>
+    '<tr><td class="mono">'+esc(x.mount)+'</td><td>'+meter(x.pct,[85,95])+'</td>'+
+    '<td>'+(x.size_kb?fmtMem(x.size_kb/1024):'—')+'</td></tr>').join('');
+  timer=setTimeout(load,d.interval?Math.max(10000,d.interval*500):30000);
+}
+load();
+let rz=null;
+window.addEventListener('resize',()=>{clearTimeout(rz);rz=setTimeout(load,250);});
+</script>{% endblock %}

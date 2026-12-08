@@ -111,6 +111,35 @@ job applies `hostnamectl set-hostname` (falling back to `/etc/hostname` +
 not root; on success it updates `nodes.name` + topology columns in the same
 transaction, so the inventory reflects the change immediately.
 
+## Monitoring
+
+`monitor.py` runs one daemon thread in the worker. Every
+`CCP_MONITOR_INTERVAL` seconds (default 60, 0 = off) it probes each managed
+unit in parallel with a single key-SSH command (`/bin/sh` for `conn='local'`)
+— a POSIX-sh script that prints `key=value` lines between markers, the same
+shape as the hardware fact script: uptime, load, CPU busy over one second,
+memory, filesystems, failed systemd units, the hottest thermal zone and one
+line per GPU from `nvidia-smi`.
+
+- `node_health` holds the latest reading and verdict per unit: `ok`, `warn`,
+  `crit` or `down`, with one reason per line and `since` (when that status
+  began). `node_samples` keeps the headline numbers for the per-unit charts
+  and is pruned after `CCP_MONITOR_RETENTION_HOURS` (default 72).
+- Rules (`monitor.evaluate`): a filesystem at 85 % / 95 %, memory at 90 % /
+  97 %, a GPU at 85 °C / 92 °C, failed systemd units (warning), and fewer
+  GPUs answering than the hardware scan recorded (critical). A busy CPU is
+  not a fault.
+- Probes are not jobs — they would bury the job history — but they pass the
+  same gate (`executor._resolve_nodes`: managed units, re-validated fields).
+  Monitoring never changes a lifecycle state: a unit that stops answering
+  stays `managed` and shows as Unreachable.
+- A reading older than three intervals is shown as "No data" rather than as
+  the last known status.
+- Readers: `GET /api/monitor` (summary, capacity, groups, units),
+  `GET /api/monitor/nodes/<id>?hours=`, `POST /api/monitor/refresh`
+  (operator: probe now). The dashboard and the rack view read the same
+  overview.
+
 ## Removed: Clusters (2026-09-10)
 
 The first-class `clusters` table, membership (`nodes.cluster_id`), the

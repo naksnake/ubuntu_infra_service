@@ -16,6 +16,7 @@
       <a href="{{ url_for('discovery_page') }}" class="{{ 'active' if request.path=='/discovery' }}">◉ Discovery</a>
       <a href="{{ url_for('nodes_page') }}" class="{{ 'active' if request.path=='/nodes' }}">▤ Nodes</a>
       <a href="{{ url_for('rack_page') }}" class="{{ 'active' if request.path=='/rack' }}">▦ Rack View</a>
+      <a href="{{ url_for('monitoring_page') }}" class="{{ 'active' if request.path.startswith('/monitoring') }}">✚ Monitoring</a>
       <a href="{{ url_for('testplans_page') }}" class="{{ 'active' if request.path=='/testplans' }}">☑ Test plans</a>
       <a href="{{ url_for('testruns_page') }}" class="{{ 'active' if request.path.startswith('/testruns') }}">▣ Test runs</a>
       <a href="{{ url_for('shell_page') }}" class="{{ 'active' if request.path=='/shell' }}">❯_ ClusterShell</a>

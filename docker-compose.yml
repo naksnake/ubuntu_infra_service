@@ -256,6 +256,11 @@ services:
       # job-history retention: clear finished jobs (and their logs) older than
       # N days whenever a job starts; 0 keeps everything
       - CCP_JOB_RETENTION_DAYS=${CCP_JOB_RETENTION_DAYS:-0}
+      # monitoring: seconds between health probes of every managed unit
+      # (0 switches the background sampler off), and how many hours of
+      # history the per-unit charts keep
+      - CCP_MONITOR_INTERVAL=${CCP_MONITOR_INTERVAL:-60}
+      - CCP_MONITOR_RETENTION_HOURS=${CCP_MONITOR_RETENTION_HOURS:-72}
     healthcheck:
       # in-container port is fixed at 8060; /healthz needs no login
       test: ["CMD-SHELL", "python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8060/healthz')\""]
