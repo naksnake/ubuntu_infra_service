@@ -3,7 +3,7 @@ run engine end to end on conn='local' units — shell steps (exit code and outpu
 rules, peers, hold/continue), an ansible step judged from the play recap, the
 API (RBAC, busy units, stop) and the restart reaper.
 """
-import os, sys, time, json, tempfile, pathlib
+import os, sys, time, json, subprocess, tempfile, pathlib
 
 TMP = tempfile.mkdtemp(prefix='ccp_testplans_')
 SRC = f'{TMP}/sources/lab-tests'
@@ -61,8 +61,12 @@ steps:
     run: echo "GPU error Xid 79"
     pass: {output_not_match: 'Xid'}
   - name: Times out
-    run: sleep 5
+    run: |
+      echo printed-before-the-limit
+      sleep 47 & sleep 48
     timeout: 1
+  - name: Exits 124 by itself
+    run: exit 124
 ''')
 (root / 'plans' / 'play.yml').write_text('''
 name: With a playbook
@@ -71,7 +75,7 @@ steps:
     run: "true"
   - name: Playbook step
     playbook: playbooks/check.yml
-    extra_vars: bad_unit=unit-b
+    extra_vars: {bad_unit: unit-b}
     timeout: 5m
 ''')
 (root / 'playbooks' / 'check.yml').write_text('''---
@@ -165,6 +169,14 @@ check('pass rule described in plain words',
 check('ansible step resolves its playbook inside the source',
       plans['plans/play.yml']['steps'][1]['playbook_path'] == f'{SRC_R}/playbooks/check.yml',
       plans['plans/play.yml']['steps'])
+check('extra_vars written as a YAML mapping reach ansible as JSON',
+      json.loads(plans['plans/play.yml']['steps'][1]['extra_vars']) == {'bad_unit': 'unit-b'},
+      plans['plans/play.yml']['steps'][1])
+try:
+    testplans.validate({'name': 'n', 'steps': [{'run': 'x', 'timout': '1m'}]}, SRC_R)
+    check('misspelt key named in the error', False)
+except testplans.PlanError as exc:
+    check('misspelt key named in the error', "'timout'" in str(exc), str(exc))
 check('unknown step kind reported, plan not runnable',
       'kind must be one of' in plans['plans/broken.yml']['error'], plans['plans/broken.yml']['error'])
 check('invalid YAML reported', 'not valid YAML' in plans['plans/notyaml.yml']['error'])
@@ -176,6 +188,13 @@ for doc, why in (
         ({'name': 'n', 'steps': [{'run': 'x', 'timeout': '3 weeks'}]}, 'bad duration'),
         ({'name': 'n', 'steps': [{'run': 'x', 'pass': {'output_match': '('}}]}, 'bad regex'),
         ({'name': 'n', 'steps': [{'run': 'x', 'pass': {'exit': 0}}]}, 'unknown pass rule'),
+        ({'name': 'n', 'steps': [{'run': 'x', 'pas': {'output_match': 'ok'}}]}, 'misspelt step key'),
+        ({'name': 'n', 'steps': [{'run': 'x', 'playbook': 'playbooks/check.yml'}]},
+         'shell and ansible keys mixed in one step'),
+        ({'name': 'n', 'onfail': 'continue', 'steps': [{'run': 'x'}]}, 'misspelt plan key'),
+        ({'name': 'n', 'steps': [{'run': 'x', 'sudo': 'no'}]}, 'sudo that is not true/false'),
+        ({'name': 'n', 'steps': [{'playbook': 'playbooks/check.yml', 'extra_vars': [1]}]},
+         'extra_vars that is a list'),
         ({'name': 'n', 'steps': [{'playbook': '../../etc/x.yml'}]}, 'playbook escapes source'),
         ({'name': 'n', 'on_fail': 'explode', 'steps': [{'run': 'x'}]}, 'bad on_fail')):
     try:
@@ -245,10 +264,18 @@ r = admin.post('/api/testruns', headers=ah,
                json={'source': SRC_R, 'plan': 'plans/rules.yml', 'node_ids': [a]})
 rid3 = r.get_json()['run_id']
 check('expected non-zero exit code passes; forbidden output and timeout fail',
-      cells(rid3)['unit-a'] == ['pass', 'fail', 'fail'], cells(rid3))
+      cells(rid3)['unit-a'] == ['pass', 'fail', 'fail', 'fail'], cells(rid3))
 check('forbidden output named in the reason', 'must not appear' in result(rid3, 'unit-a', 1)['detail'])
-check('timeout named in the reason', 'timed out after 1s' in result(rid3, 'unit-a', 2)['detail'],
-      result(rid3, 'unit-a', 2)['detail'])
+to = result(rid3, 'unit-a', 2)
+check('timeout named in the reason, no exit code recorded',
+      'timed out after 1s' in to['detail'] and to['exit_code'] is None, dict(to))
+check('output printed before the timeout is kept',
+      'printed-before-the-limit' in to['output'] and 'timed out after 1s' in to['output'], to['output'])
+left = subprocess.run(['pgrep', '-af', 'sleep 4[78]'], capture_output=True, text=True).stdout
+check('timed-out command and its background children are not left running', left == '', left)
+own = result(rid3, 'unit-a', 3)
+check('a command that exits 124 by itself is not reported as a timeout',
+      own['exit_code'] == 124 and 'exit code 124, expected 0' in own['detail'], dict(own))
 
 print('== run: ansible step judged per unit from the recap ==')
 r = admin.post('/api/testruns', headers=ah,
@@ -257,8 +284,21 @@ rid4 = r.get_json()['run_id']
 m = cells(rid4)
 check('playbook: good unit passes, bad unit fails', m == {'unit-a': ['pass', 'pass'],
                                                           'unit-b': ['pass', 'fail']}, m)
-check('playbook failure reason from recap', 'task(s) failed' in result(rid4, 'unit-b', 1)['detail'],
-      result(rid4, 'unit-b', 1)['detail'])
+fb4 = result(rid4, 'unit-b', 1)
+check('playbook failure reason from recap', 'task(s) failed' in fb4['detail'], fb4['detail'])
+check('failed cell names the task that failed and keeps the recap line',
+      'TASK [' in fb4['output'] and 'fatal: [unit-b]' in fb4['output']
+      and 'failed=1' in fb4['output'], fb4['output'])
+check('passing unit carries no other unit\'s failure and no run-level exit code',
+      'unit-b' not in result(rid4, 'unit-a', 1)['output']
+      and result(rid4, 'unit-a', 1)['exit_code'] is None, dict(result(rid4, 'unit-a', 1)))
+ft = testrun.failed_tasks(
+    'TASK [Check GPUs] ****\nok: [u1]\nfatal: [u2]: FAILED! => \n    msg: 7 of 8 GPUs\n\n'
+    'TASK [Optional] ****\nfatal: [u1]: FAILED! => \n    msg: nope\n...ignoring\n'
+    'TASK [Reach] ****\nfatal: [u3]: UNREACHABLE! => \n    msg: no route\n')
+check('failed tasks: task name, message, ignored failures marked, unreachable included',
+      'TASK [Check GPUs]' in ft['u2'] and '7 of 8 GPUs' in ft['u2']
+      and 'ignored by the playbook' in ft['u1'] and 'no route' in ft['u3'], ft)
 v = testrun.recap_verdicts('PLAY RECAP ***\nu1 : ok=2 changed=0 unreachable=1 failed=0\n', ['u1', 'u2'])
 check('recap: unreachable fails, missing unit fails',
       v['u1'][0] is False and 'unreachable' in v['u1'][1] and v['u2'][0] is False, v)
@@ -274,10 +314,11 @@ argv = pathlib.Path(f'{TMP}/ssh.argv').read_text().split('\n')
 check('ssh called with the CCP key, port and user@address',
       f'{TMP}/ssh/id_ccp' in argv and '2222' in argv and 'labuser@10.9.9.9' in argv
       and 'BatchMode=yes' in argv and 'ServerAliveInterval=30' in argv, argv)
-check('non-root user: remote command goes through sudo -n /bin/sh -c',
-      '\nsudo -n /bin/sh -c ' in '\n'.join(argv)
-      and pathlib.Path(f'{TMP}/sudo.argv').read_text().split('\n')[:3] == ['-n', '/bin/sh', '-c'],
-      argv[-3:])
+limit = str(testplans.DEFAULT_STEP_TIMEOUT)
+check('non-root user: sudo -n, then the time limit enforced on the unit, then /bin/sh -c',
+      f'\nsudo -n timeout -k 10 {limit} /bin/sh -c ' in '\n'.join(argv)
+      and pathlib.Path(f'{TMP}/sudo.argv').read_text().split('\n')[:7]
+      == ['-n', 'timeout', '-k', '10', limit, '/bin/sh', '-c'], argv[-3:])
 out5 = result(rid5, 'unit-ssh', 0)
 check('remote script ran with its environment and quoting intact',
       out5['status'] == 'pass' and "unit=unit-ssh addr=10.9.9.9 it's quoted" in out5['output'], dict(out5))
@@ -316,7 +357,21 @@ check('stopped run skips every step', rc == 1 and cells(busy)['unit-a'] == ['ski
       cells(busy))
 check('stopping a finished run refused', admin.post(f'/api/testruns/{busy}/stop', headers=ah).status_code == 409)
 
+real_start = executor.start_job
+def no_job(*args, **kw):
+    raise OSError('jobs directory is not writable')
+executor.start_job = no_job
+r = admin.post('/api/testruns', headers=ah,
+               json={'source': SRC_R, 'plan': 'plans/basic.yml', 'node_ids': [c]})
+executor.start_job = real_start
+orphan = db.query('SELECT * FROM test_runs ORDER BY id DESC LIMIT 1', one=True)
+check('job that cannot start: error returned, run closed, unit not left busy',
+      r.status_code == 500 and orphan['status'] == 'failed'
+      and cells(orphan['id'])['unit-c'] == ['skipped'] * 3 and testrun.busy_units([c]) == [],
+      (r.status_code, dict(orphan)))
+
 d = admin.get(f'/api/testruns/{rid}').get_json()
+check('run links to its job while the job exists', d['run']['job_id'] == run['job_id'], d['run'])
 check('summary: steps across, units down',
       [s['name'] for s in d['steps']] == ['Says ok', 'Unit b fails here', 'Leaves a mark']
       and [u['name'] for u in d['units']] == ['unit-a', 'unit-b', 'unit-c']
@@ -324,6 +379,11 @@ check('summary: steps across, units down',
 r = admin.get(f'/api/testruns/{rid}/result?node_id={bb}&step=1')
 check('single result with output', r.status_code == 200 and r.get_json()['status'] == 'fail')
 check('unknown run → 404', admin.get('/api/testruns/9999').status_code == 404)
+
+executor.delete_job(run['job_id'])
+d = admin.get(f'/api/testruns/{rid}').get_json()
+check('job history cleared: results stay, the log link goes',
+      d['run']['job_id'] is None and d['units'][1]['cells'][1]['status'] == 'fail', d['run'])
 
 print('== pages ==')
 r = admin.get('/testplans')

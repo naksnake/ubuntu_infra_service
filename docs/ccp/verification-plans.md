@@ -18,7 +18,8 @@ job kind "testrun"                testrun.py walks the steps in order
         │
         ├─ shell step   ──▶ one SSH session per unit, in parallel, with the
         │                   CCP key (the same key onboarding installed):
-        │                   ssh -i id_ccp user@unit  [sudo -n] /bin/sh -c '<run>'
+        │                   ssh -i id_ccp user@unit \
+        │                       [sudo -n] timeout -k 10 <limit> /bin/sh -c '<run>'
         │
         └─ ansible step ──▶ one ansible-playbook run, inventory generated from
                             the units still in the run; each unit's verdict
@@ -64,7 +65,7 @@ steps:
 
   - name: OS baseline            # ansible step: one run across all units
     playbook: playbooks/os-baseline.yml    # relative to the source directory
-    extra_vars: min_release=22.04          # optional, key=value or JSON
+    extra_vars: {min_release: "22.04"}     # optional: mapping, key=value or JSON
     timeout: 10m
 ```
 
@@ -74,6 +75,15 @@ steps:
   `^` and `$` match at the start and end of any line.
 - A command containing `: ` or starting with a quote must use the YAML block
   form (`run: |`).
+- A key CCP does not know (`pas:`, `timout:`) makes the plan unusable and is
+  named on the Test plans page. It is never ignored: a misspelt pass rule
+  would otherwise let a step pass without checking anything.
+- The time limit is enforced on the unit by `timeout` (coreutils, part of
+  every Ubuntu install). When it expires the command and everything it
+  started are terminated (TERM, then KILL after 10 s), so a timed-out test is
+  not still loading the unit when the next step measures it. The output
+  printed up to that point is kept.
+- Rules are checked against the last 4 MB of a step's output.
 
 ### Unit against unit (rack level)
 
@@ -104,7 +114,12 @@ better written as an ansible step, where the playbook sees all units at once.
 The **Test runs** page shows one row per unit and one column per step. Each
 cell is Waiting, Running, Pass, Fail or Skipped; selecting a cell shows the
 pass rule, the reason, the exit code and the saved output (last 8,000
-characters). "Full log" opens the job with the complete output of every step.
+characters). For an ansible step the saved output is the unit's failed tasks
+with ansible's message, followed by its recap line. A step that timed out, and
+every ansible step, has no exit code of its own.
+
+"Full log" opens the job with the complete output of every step. Clearing the
+job history removes that log; the results in the run stay.
 
 "Stop run" lets the step in progress finish and skips the rest.
 

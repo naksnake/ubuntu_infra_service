@@ -12,6 +12,7 @@ one of two kinds, both executed by the existing engines:
 
 See docs/ccp/verification-plans.md for the file format.
 """
+import json
 import os
 import re
 import pathlib
@@ -71,6 +72,20 @@ def _regex(value, field):
     return text
 
 
+_PLAN_KEYS = {'name', 'description', 'on_fail', 'steps'}
+_STEP_KEYS = {
+    'shell': {'name', 'kind', 'run', 'sudo', 'timeout', 'expect', 'pass'},
+    'ansible': {'name', 'kind', 'playbook', 'extra_vars', 'timeout', 'expect'},
+}
+
+
+def _no_unknown(mapping, allowed, where):
+    unknown = sorted(str(k) for k in mapping if k not in allowed)
+    if unknown:
+        raise PlanError(f'{where}: unknown key {unknown[0]!r} '
+                        f'(allowed: {", ".join(sorted(allowed))})')
+
+
 def _step(raw, idx, source):
     where = f'step {idx + 1}'
     if not isinstance(raw, dict):
@@ -80,6 +95,9 @@ def _step(raw, idx, source):
     kind = str(raw.get('kind') or ('ansible' if raw.get('playbook') else 'shell'))
     if kind not in STEP_KINDS:
         raise PlanError(f'{where}: kind must be one of {", ".join(STEP_KINDS)}')
+    # a misspelt key ("pas:", "timout:") must not silently fall back to the
+    # default rule — the step would pass without checking what was intended
+    _no_unknown(raw, _STEP_KEYS[kind], where)
     step = {
         'name': name,
         'kind': kind,
@@ -102,7 +120,10 @@ def _step(raw, idx, source):
         code = rule.get('exit_code', 0)
         if isinstance(code, bool) or not isinstance(code, int) or not 0 <= code <= 255:
             raise PlanError(f'{where}: pass.exit_code must be 0..255')
-        step.update(run=run.strip(), sudo=bool(raw.get('sudo')), **{'pass': {
+        sudo = raw.get('sudo', False)
+        if not isinstance(sudo, bool):
+            raise PlanError(f'{where}: sudo must be true or false')
+        step.update(run=run.strip(), sudo=sudo, **{'pass': {
             'exit_code': code,
             'output_match': _regex(rule.get('output_match'), f'{where}: pass.output_match'),
             'output_not_match': _regex(rule.get('output_not_match'),
@@ -117,8 +138,11 @@ def _step(raw, idx, source):
         except ValueError as exc:
             raise PlanError(f'{where}: playbook {rel!r}: {exc}')
         extra = raw.get('extra_vars') or ''
+        if isinstance(extra, dict):
+            extra = json.dumps(extra)       # the natural YAML form
         if not isinstance(extra, str):
-            raise PlanError(f'{where}: extra_vars must be a string (key=value or JSON)')
+            raise PlanError(f'{where}: extra_vars must be a mapping or a '
+                            f'string (key=value or JSON)')
         step.update(playbook=rel, playbook_path=path, extra_vars=extra.strip())
     if not step['expect']:
         step['expect'] = describe(step)
@@ -142,6 +166,7 @@ def validate(doc, source):
     """Normalise a parsed plan document; raises PlanError naming the problem."""
     if not isinstance(doc, dict):
         raise PlanError('the file must be a mapping with "name" and "steps"')
+    _no_unknown(doc, _PLAN_KEYS, 'plan')
     name = str(doc.get('name') or '').strip()[:80]
     if not name:
         raise PlanError('"name" is required')

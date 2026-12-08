@@ -50,7 +50,7 @@ function draw(d){
   stop.hidden=d.run.status!=='running';
   if(d.run.stop_requested&&d.run.status==='running')stop.textContent='Stopping after this step…';
   const jl=document.getElementById('job-link');
-  if(d.run.job_id){jl.href='/jobs/'+d.run.job_id;jl.hidden=false;}
+  if(d.run.job_id){jl.href='/jobs/'+d.run.job_id;jl.hidden=false;}else jl.hidden=true;
   document.getElementById('m-head').innerHTML='<tr><th>Unit</th>'+d.steps.map((s,i)=>
     '<th title="'+esc(s.expect)+'">'+(i+1)+'. '+esc(s.name)+'</th>').join('')+'</tr>';
   document.getElementById('m-body').innerHTML=d.units.map(u=>
@@ -68,6 +68,7 @@ async function pick(node,step){
   const u=last.units.find(x=>x.node_id===node),s=last.steps[step];
   try{
     const r=await api('GET','/api/testruns/'+RUN_ID+'/result?node_id='+node+'&step='+step);
+    picked.status=r.status;
     document.getElementById('cell-card').hidden=false;
     document.getElementById('cell-title').textContent=u.name+' — step '+(step+1)+': '+s.name;
     document.getElementById('cell-rule').textContent=s.expect;
@@ -89,9 +90,16 @@ async function tick(){
   try{
     const d=await api('GET','/api/testruns/'+RUN_ID);
     draw(d);
+    // keep the open cell current: it may have gone from running to a verdict
+    if(picked){
+      const u=d.units.find(x=>x.node_id===picked.node),c=u&&u.cells[picked.step];
+      if(c&&c.status!==picked.status)pick(picked.node,picked.step);
+    }
     if(d.run.status==='running')setTimeout(tick,2000);
-    else if(picked)pick(picked.node,picked.step);
-  }catch(e){toast(e.message,true);}
+  }catch(e){
+    // a dropped request must not freeze the page on a stale picture
+    toast(e.message,true);setTimeout(tick,5000);
+  }
 }
 tick();
 </script>{% endblock %}

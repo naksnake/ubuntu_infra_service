@@ -23,6 +23,7 @@ import time
 import functools
 import secrets
 import pathlib
+import threading
 
 from flask import (Flask, request, session, redirect, url_for, render_template,
                    jsonify, Response, abort, send_file, flash)
@@ -1026,6 +1027,9 @@ def api_ansible_sources():
 
 # ── test plans and test runs ─────────────────────────────────────────────────
 
+_testrun_start = threading.Lock()
+
+
 @app.route('/api/testplans')
 def api_testplans():
     return jsonify({'plans': testplans.list_plans(),
@@ -1046,18 +1050,27 @@ def api_start_testrun():
     ids, names, excluded = _selected_nodes(d)
     if not ids:
         return jsonify({'error': _target_error(excluded)}), 400
-    busy = testrun.busy_units(ids)
-    if busy:
-        return jsonify({'error': 'already in a running test: ' + ', '.join(busy)
-                                 + ' — wait for that run or stop it first'}), 409
-    nodes = db.query('SELECT id, name FROM nodes WHERE id IN (%s) ORDER BY name'
-                     % ','.join('?' for _ in ids), tuple(ids))
-    run_id = testrun.create(plan, source, relpath, nodes, session['username'])
+    # check-then-create under a lock: two requests arriving together must not
+    # both find the units free (one worker process, several threads)
+    with _testrun_start:
+        busy = testrun.busy_units(ids)
+        if busy:
+            return jsonify({'error': 'already in a running test: ' + ', '.join(busy)
+                                     + ' — wait for that run or stop it first'}), 409
+        nodes = db.query('SELECT id, name FROM nodes WHERE id IN (%s) ORDER BY name'
+                         % ','.join('?' for _ in ids), tuple(ids))
+        run_id = testrun.create(plan, source, relpath, nodes, session['username'])
     log_action('testrun.start', f'run {run_id}: {plan["name"]} on {len(ids)} unit(s)')
-    # short target: the unit list lives in the run, and a rack-sized list of
-    # names does not fit the job header
-    job_id = executor.start_job('testrun', f'{plan["name"]} · {len(names)} unit(s)',
-                                {'run_id': run_id}, session['username'])
+    try:
+        # short target: the unit list lives in the run, and a rack-sized list
+        # of names does not fit the job header
+        job_id = executor.start_job('testrun', f'{plan["name"]} · {len(names)} unit(s)',
+                                    {'run_id': run_id}, session['username'])
+    except Exception as exc:        # noqa: BLE001 — e.g. jobs directory not writable
+        # without a job nothing would ever finish the run, and its units
+        # would stay "in a running test" until CCP restarts
+        testrun.abort(run_id, f'the job could not be started: {exc}')
+        return jsonify({'error': f'the test run could not be started: {exc}'}), 500
     return jsonify({'run_id': run_id, 'job_id': job_id}), 201
 
 
@@ -1067,6 +1080,10 @@ def api_testrun(run_id):
     if not run:
         return jsonify({'error': 'not found'}), 404
     d = testrun.summary(run)
+    # job history can be cleared; the results stay, the full log does not
+    if d['run']['job_id'] and not db.query('SELECT 1 FROM jobs WHERE id=?',
+                                           (d['run']['job_id'],), one=True):
+        d['run']['job_id'] = None
     # formatted by the server so it matches the Started time on the page
     d['run']['finished_text'] = _tstime(run['finished_at']) if run['finished_at'] else ''
     return jsonify(d)

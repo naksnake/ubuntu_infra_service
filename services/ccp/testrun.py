@@ -16,9 +16,12 @@ the reason and the tail of the output. The plan is snapshotted into the run, so
 a result always says exactly what was executed even if the file changes later.
 """
 import json
+import os
 import re
 import shlex
+import signal
 import subprocess
+import tempfile
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
@@ -27,6 +30,9 @@ import executor
 
 OUTPUT_KEEP = 8000          # characters of output stored per result (tail)
 MAX_PARALLEL = 32           # units driven at once in a shell step
+OUTPUT_READ = 4 * 1024 * 1024   # bytes of a step's output read back (tail)
+KILL_GRACE = 10             # seconds between TERM and KILL when a step times out
+TIMED_OUT, NOT_STARTED = -1, -2     # _exec_shell results that are not exit codes
 _RECAP = re.compile(r'^(\S+)\s*:\s*ok=(\d+)\s+changed=(\d+)\s+'
                     r'unreachable=(\d+)\s+failed=(\d+)', re.MULTILINE)
 
@@ -86,6 +92,13 @@ def _skip_rest(run_id, reason, node_id=None):
     db.execute(sql, tuple(args))
 
 
+def abort(run_id, reason):
+    """Close a run whose job never started, so its units are not left busy."""
+    _skip_rest(run_id, reason)
+    db.execute("UPDATE test_runs SET status='failed', finished_at=? "
+               "WHERE id=? AND status='running'", (int(time.time()), run_id))
+
+
 def request_stop(run_id):
     db.execute("UPDATE test_runs SET stop_requested=1 "
                "WHERE id=? AND status='running'", (run_id,))
@@ -108,16 +121,22 @@ def _script(step, node, peers):
 
 
 def _exec_shell(step, node, peers):
-    """Run a shell step on one unit. Returns (rc, output); rc -1 = timed out
-    or could not start."""
-    script = _script(step, node, peers)
-    timeout = step['timeout']
+    """Run a shell step on one unit. Returns (rc, output); rc is the command's
+    exit code, TIMED_OUT or NOT_STARTED.
+
+    The time limit is enforced on the unit itself by coreutils ``timeout``,
+    which signals the command's whole process group. Killing only the local
+    ssh client would leave a timed-out test running on the unit, on top of
+    which the next step would then be measured."""
+    limit = step['timeout']
+    guarded = ['timeout', '-k', str(KILL_GRACE), str(limit),
+               '/bin/sh', '-c', _script(step, node, peers)]
     if node['conn'] == 'local':
-        cmd = ['/bin/sh', '-c', script]
+        cmd = guarded
     else:
         # always hand the script to /bin/sh so it behaves the same whatever
         # login shell the onboarding user has; sudo -n for non-root users
-        remote = '/bin/sh -c ' + shlex.quote(script)
+        remote = ' '.join(shlex.quote(a) for a in guarded)
         if step.get('sudo') and node['ssh_user'] != 'root':
             remote = 'sudo -n ' + remote
         cmd = (['ssh'] + list(executor.SSH_COMMON)
@@ -125,27 +144,52 @@ def _exec_shell(step, node, peers):
                + ['-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=6',
                   '-i', executor.SSH_KEY, '-p', str(node['ssh_port']),
                   f'{node["ssh_user"]}@{node["address"]}', remote])
-    try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
-                           errors='replace')
-        return p.returncode, (p.stdout or '') + (p.stderr or '')
-    except subprocess.TimeoutExpired as exc:
-        partial = exc.stdout or ''
-        if isinstance(partial, bytes):
-            partial = partial.decode('utf-8', 'replace')
-        return -1, partial + f'\n[ccp] timed out after {timeout}s\n'
-    except OSError as exc:
-        return -1, f'[ccp] could not start the command: {exc}\n'
+    started = time.monotonic()
+    # output goes to a file, not a pipe: stdout and stderr stay in the order
+    # they were written, what was printed before a timeout is kept, and a
+    # chatty step cannot grow CCP's memory
+    with tempfile.TemporaryFile() as buf:
+        try:
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=buf,
+                                    stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        except OSError as exc:
+            return NOT_STARTED, f'[ccp] could not start the command: {exc}\n'
+        try:
+            # backstop only: the unit-side timeout normally ends the step
+            rc = proc.wait(timeout=limit + KILL_GRACE + 20)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+            proc.wait()
+            rc = TIMED_OUT
+        took = time.monotonic() - started
+        size = buf.seek(0, os.SEEK_END)
+        buf.seek(max(0, size - OUTPUT_READ))
+        out = buf.read().decode('utf-8', 'replace')
+        if size > OUTPUT_READ:
+            out = (f'[ccp] output is {size} bytes; only the last '
+                   f'{OUTPUT_READ // (1024 * 1024)} MB are kept\n' + out)
+    # timeout(1) exits 124 after TERM and 137 after KILL; the same codes
+    # before the limit come from the command itself
+    if rc == TIMED_OUT or (rc in (124, 137) and took >= limit):
+        return TIMED_OUT, out.rstrip('\n') + f'\n[ccp] timed out after {limit}s\n'
+    return rc, out
 
 
 def shell_verdict(step, rc, out):
     """(passed, reason) for one unit's shell step."""
     rule = step['pass']
-    if rc == -1:
+    if rc == TIMED_OUT:
         return False, f'timed out after {step["timeout"]}s'
+    if rc == NOT_STARTED:
+        return False, 'the command could not be started (see the saved output)'
     if rc != rule['exit_code']:
         if rc == 255:
-            return False, 'exit code 255 (SSH could not reach or log in to the unit)'
+            return False, ('exit code 255 (from SSH this means the unit could '
+                           'not be reached or refused the login)')
         return False, f'exit code {rc}, expected {rule["exit_code"]}'
     if rule['output_match'] and not re.search(rule['output_match'], out, re.MULTILINE):
         return False, f'output did not match /{rule["output_match"]}/'
@@ -166,14 +210,16 @@ def _step_shell(step, targets, log):
             try:
                 rc, out = fut.result()
             except Exception as exc:        # never lose a unit's verdict
-                rc, out = -1, f'[ccp] step crashed: {exc}\n'
+                rc, out = NOT_STARTED, f'[ccp] step crashed: {exc}\n'
             passed, reason = shell_verdict(step, rc, out)
             where = 'local' if node['conn'] == 'local' else \
                 f'ssh {node["ssh_user"]}@:{node["ssh_port"]}'
             log.write(f'===== {node["name"]} ({node["address"]}, {where}) | '
                       f'STATUS: {"SUCCESS" if passed else "FAILED"} =====\n'
-                      f'{out.rstrip(chr(10))}\n[{node["name"]} exit {rc}] {reason}\n\n')
-            yield node, passed, reason, rc, out
+                      f'{out.rstrip(chr(10))}\n[{node["name"]} exit '
+                      f'{ {TIMED_OUT: 124, NOT_STARTED: 1}.get(rc, rc)}] '
+                      f'{reason}\n\n')
+            yield node, passed, reason, rc if rc >= 0 else None, out
 
 
 class _Tee:
@@ -212,6 +258,35 @@ def recap_verdicts(text, names):
     return out
 
 
+_TASK = re.compile(r'^(?:RUNNING HANDLER|TASK) \[(.*?)\] \*+\s*$')
+_FAILED = re.compile(r'^(?:fatal|failed): \[([^\]\s]+)')
+
+
+def failed_tasks(text, keep=12):
+    """{unit: text} — each failed or unreachable task of the unit with the
+    first lines of ansible's explanation, so a failed cell says which check
+    failed without opening the full log."""
+    out, task, cur, left = {}, '', None, 0
+    for line in text.splitlines():
+        m = _TASK.match(line)
+        if m:
+            task, cur = m.group(1), None
+            continue
+        m = _FAILED.match(line)
+        if m:
+            cur, left = m.group(1), keep
+            out.setdefault(cur, []).append(f'TASK [{task}]\n{line}')
+        elif cur and left and line[:1] in (' ', '\t'):
+            out[cur].append(line)
+            left -= 1
+        elif cur and line.strip() == '...ignoring':
+            out[cur].append('(ignored by the playbook: does not fail the unit)')
+            cur = None
+        else:
+            cur = None
+    return {name: '\n'.join(lines) for name, lines in out.items()}
+
+
 def _step_ansible(job_id, step, targets, log):
     tee = _Tee(log)
     rc = executor._run_ansible(job_id, {
@@ -220,14 +295,21 @@ def _step_ansible(job_id, step, targets, log):
         'extra_vars': step.get('extra_vars', ''),
         'timeout': step['timeout'],
     }, tee)
-    verdicts = recap_verdicts(tee.text(), [n['name'] for n in targets])
+    text = tee.text()
+    verdicts = recap_verdicts(text, [n['name'] for n in targets])
+    failures = failed_tasks(text)
     for node in targets:
         passed, reason, line = verdicts[node['name']]
         if rc == 124:
             passed, reason = False, f'timed out after {step["timeout"]}s'
-        elif rc != 0 and passed and not line:
-            passed, reason = False, f'ansible-playbook exit {rc}'
-        yield node, passed, reason, rc, line or f'ansible-playbook exit {rc}'
+        elif rc != 0 and not line:
+            # no recap at all: the playbook never got as far as the units
+            # (syntax error, missing role, empty inventory)
+            reason = f'ansible-playbook ended with exit code {rc} before reporting on this unit'
+        saved = '\n\n'.join(p for p in (failures.get(node['name'], ''), line) if p)
+        # ansible's exit code describes the whole run, not this unit, so it
+        # is not stored as the unit's exit code
+        yield node, passed, reason, None, saved or f'ansible-playbook exit {rc}'
 
 
 # ── the run ──────────────────────────────────────────────────────────────────
