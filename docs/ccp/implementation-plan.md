@@ -20,9 +20,11 @@ project charter: P0 first.
 | 10 | **Monitoring** | `monitor.py` background sampler over SSH (nothing installed on units); health rules; `node_health`, `node_samples`; Monitoring pages with per-unit charts; health on Dashboard and Rack View | P3 |
 | 11 | **Measurements and Benchmark** | `CCP_METRIC` lines → `test_metrics`; `pass.metrics` min/max and same-hardware `spread`; N/A (exit 77); ring partner `CCP_NEXT`; `benchmark.py` built-in CPU, memory, disk, GPU and unit-to-unit network tests; Benchmark page | P3 |
 | 12 | **Reports** | `reports.py`: verification counts, hardware consistency, printable run and unit reports, CSV / JSON exports; navigation grouped Lab · Verify · Operate · Admin | P3 |
+| 13 | **System check, snapshots and the cycle test** | `default_plans/` shipped with CCP (System check); `snapshot.py` (hardware / software / kernel-log snapshot and diff); `snapshot` and `reboot` step kinds; `cycletest.py` and the Cycle test page; `CCP_CPUS`, `CCP_MEM_MB` | P3 |
+| 14 | **Initial version 0.1.0** | `services/ccp/VERSION` shown in the sidebar; `CHANGELOG.md` | — |
 
 Not built (see the notes at the end of [architecture.md](architecture.md)):
-out-of-band (BMC) power control and power-cycle tests, alerting or
+out-of-band (BMC) power control held by CCP, alerting or
 notifications from monitoring, a GPU compute benchmark, InfiniBand-specific
 tests, comparison against a bill of materials, dnsmasq event push (polling is
 fine at lab scale). Clusters and the Slurm builder and lifecycle were built

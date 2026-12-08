@@ -109,8 +109,9 @@ def fleet():
     for n in nodes:
         mine = runs.get(n['id'], [])
         # a run still in progress says nothing yet: report the last finished one
-        last = {kind: next((r for r in mine if r['kind'] == kind and r['verdict'] != 'running'), None)
-                for kind in ('plan', 'benchmark')}
+        # a cycle test verifies a unit like a plan does; benchmarks stand apart
+        last = {slot: next((r for r in mine if r['kind'] in kinds and r['verdict'] != 'running'), None)
+                for slot, kinds in (('plan', ('plan', 'cycle')), ('benchmark', ('benchmark',)))}
         for r in last.values():
             if r and r['verdict'] == 'failed' and 'failure' not in r:
                 r['failure'] = first_failure(r['run_id'], n['id'])

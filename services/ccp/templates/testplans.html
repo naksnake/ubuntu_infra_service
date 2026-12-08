@@ -37,6 +37,7 @@ steps:
       {% endfor %}
     </select>
     <div id="plan-meta" class="muted" style="margin:10px 0"></div>
+    <div class="warnbox" id="plan-reboots" hidden></div>
     <div style="overflow-x:auto">
       <table>
         <thead><tr><th>#</th><th>Step</th><th>A unit passes when</th><th>Time limit</th><th>Runs</th></tr></thead>
@@ -47,7 +48,9 @@ steps:
   <div class="card">
     <h2>Units under test</h2>
     {% include "_nodesel.html" %}
-    <small class="muted">Shell steps run on every selected unit in parallel over SSH.
+    <small class="muted">Your own plans are YAML files in <span class="mono">plans/</span> inside an
+      Ansible source directory (<span class="mono">{{ configured_dirs | join(', ') }}</span>).
+      Shell steps run on every selected unit in parallel over SSH.
       Ansible steps run once across all of them. Each command can reach the other
       units through <span class="mono">$CCP_PEERS</span>, so a step can test unit
       against unit.</small>
@@ -60,13 +63,21 @@ steps:
 {% endblock %}
 {% block scripts %}<script>
 const PLANS={{ usable | tojson }};
+function runCell(s){
+  const text=s.kind==='shell'||s.kind==='reboot'?s.run:s.kind==='snapshot'?'compares: '+s.compare.join(', ')
+    :s.playbook+(s.extra_vars?'  -e '+s.extra_vars:'');
+  const lines=text.split('\n').length;
+  // a long script would stretch the table over many screens: fold it
+  return lines<=3?esc(text):'<details><summary style="white-space:nowrap">'+lines+'-line script</summary>'+esc(text)+'</details>';
+}
 function showPlan(){
   const sel=document.getElementById('plan');
   if(!sel)return;
   const p=PLANS[+sel.value];
   document.getElementById('plan-meta').innerHTML=
     (p.description?esc(p.description)+'<br>':'')+
-    '<span class="mono">'+esc(p.source+'/'+p.path)+'</span><br>'+
+    (p.builtin?'Ships with CCP — to change it, copy it into <span class="mono">plans/</span> of one of your Ansible source directories.'
+      :'<span class="mono">'+esc(p.source+'/'+p.path)+'</span>')+'<br>'+
     (p.on_fail==='hold'
       ?'When a unit fails a step it is held out of the later steps; the other units continue.'
       :'A unit continues with the later steps even after it fails one.');
@@ -74,13 +85,19 @@ function showPlan(){
     '<tr><td>'+(i+1)+'</td><td><b>'+esc(s.name)+'</b><br><small>'+esc(s.kind)+
     (s.sudo?' · sudo':'')+'</small></td><td>'+esc(s.expect)+'</td><td class="mono">'+
     esc(s.timeout_text)+'</td><td class="mono" style="white-space:pre-wrap;word-break:break-word">'+
-    esc(s.kind==='shell'?s.run:s.playbook+(s.extra_vars?'  -e '+s.extra_vars:''))+'</td></tr>').join('');
+    runCell(s)+'</td></tr>').join('');
+  const warn=document.getElementById('plan-reboots');
+  warn.hidden=!p.reboots;
+  warn.textContent=p.reboots?'This plan restarts every selected unit '+p.reboots+' time'+(p.reboots===1?'':'s')+
+    '. Whatever runs on them is interrupted; the machine CCP runs on is never restarted.':'';
 }
 async function startRun(){
   const p=PLANS[+document.getElementById('plan').value];
   const payload=selectedNodePayload();
   if(!payload.node_ids.length&&!payload.group){toast('Select units or a group',true);return;}
   payload.source=p.source;payload.plan=p.path;
+  if(p.reboots&&!confirm('"'+p.name+'" restarts the selected units '+p.reboots+' time'+(p.reboots===1?'':'s')+
+      '. Everything running on them is interrupted.\n\nStart it?'))return;
   const btn=document.getElementById('run-btn');
   btn.disabled=true;
   try{

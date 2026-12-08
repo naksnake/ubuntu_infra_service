@@ -17,6 +17,7 @@ Monitoring       ← health, capacity, per-unit charts
 ── Verify ──
 Test plans       ← YAML plans from the Ansible sources
 Test runs        ← unit × step results
+Cycle test       ← restart units N times, compare with the baseline after each
 Benchmark        ← built-in CPU / memory / disk / GPU / network tests
 Reports          ← verification counts, hardware consistency, exports
 ── Operate ──

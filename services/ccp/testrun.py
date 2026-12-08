@@ -10,6 +10,12 @@ step, reaches every unit through the engines CCP already has:
                 test unit against unit (rack level), not only loopback.
   ansible step  one ansible-playbook run with an inventory of the units still
                 in the run; the play recap gives each unit its own verdict.
+  snapshot step records each unit's hardware, software and kernel errors
+                (snapshot.py). A unit's first snapshot in the run is its
+                baseline; a later one fails the unit when it differs.
+  reboot step   restarts each unit, waits until it is back with a new boot id
+                and compares it with its baseline. A ``conn='local'`` unit is
+                the CCP host itself and is never restarted.
 
 Every (unit, step) pair gets its own row in test_results: status, exit code,
 the reason and the tail of the output. The plan is snapshotted into the run, so
@@ -39,7 +45,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import db
 import executor
-from testplans import NA_EXIT_CODE
+import snapshot
+from testplans import NA_EXIT_CODE, fmt_duration
 
 OUTPUT_KEEP = 8000          # characters of output stored per result (tail)
 MAX_PARALLEL = 64           # units driven at once in a shell step
@@ -51,6 +58,12 @@ _METRIC = re.compile(r'^CCP_METRIC[ \t]+([a-z][a-z0-9_]{0,39})[ \t]+'
                      r'([-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)'
                      r'(?:[ \t]+(\S[^\n]{0,23}?))?[ \t]*$', re.MULTILINE)
 OK_STATUSES = ('pass', 'na')    # results that do not count against a unit
+REBOOT_POLL = float(os.environ.get('CCP_REBOOT_POLL', '5'))     # seconds between looks
+# how long a unit may keep answering with its old boot id after the restart
+# command before the step says "it did not go down"
+REBOOT_DOWN_GRACE = int(os.environ.get('CCP_REBOOT_DOWN_GRACE', '180'))
+SNAPSHOT_LIMIT = 300        # seconds for one snapshot around a restart
+_BOOT_ID = re.compile(r'^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$', re.MULTILINE)
 _RECAP = re.compile(r'^(\S+)\s*:\s*ok=(\d+)\s+changed=(\d+)\s+'
                     r'unreachable=(\d+)\s+failed=(\d+)', re.MULTILINE)
 
@@ -240,7 +253,11 @@ def _script(step, node, peers):
            'CCP_PEER_NAMES': ' '.join(p['name'] for p in peers),
            'CCP_NEXT': peers[0]['address'] if peers else '',
            'CCP_NEXT_NAME': peers[0]['name'] if peers else '',
-           'CCP_GPUS': str(node.get('expected_gpus') or 0)}
+           # what the hardware scan found, so a step can check the unit
+           # against it (0 = not scanned)
+           'CCP_GPUS': str(node.get('expected_gpus') or 0),
+           'CCP_CPUS': str(node.get('expected_cpus') or 0),
+           'CCP_MEM_MB': str(node.get('expected_mem_mb') or 0)}
     exports = ' '.join(f'{k}={shlex.quote(v)}' for k, v in env.items())
     return f'export {exports}\n{step["run"]}'
 
@@ -373,16 +390,221 @@ def _step_shell(step, targets, log):
             metrics = parse_metrics(out)
             passed, reason = shell_verdict(step, rc, out, metrics)
             status = 'na' if passed is None else 'pass' if passed else 'fail'
-            where = 'local' if node['conn'] == 'local' else \
-                f'ssh {node["ssh_user"]}@:{node["ssh_port"]}'
-            # the job console reads this frame: "not applicable" is not a
+            # the job console reads the frame: "not applicable" is not a
             # failure there, so it is shown as a clean exit
             shown = 0 if status == 'na' else {TIMED_OUT: 124, NOT_STARTED: 1}.get(rc, rc)
-            log.write(f'===== {node["name"]} ({node["address"]}, {where}) | '
-                      f'STATUS: {"FAILED" if status == "fail" else "SUCCESS"} =====\n'
-                      f'{out.rstrip(chr(10))}\n[{node["name"]} exit {shown}] '
-                      f'{reason}\n\n')
+            _frame(log, node, status, out, reason, shown)
             yield node, status, reason, rc if rc >= 0 else None, out, metrics
+
+
+def _frame(log, node, status, out, reason, shown):
+    """One unit's block in the job log, in the format the job console reads."""
+    where = 'local' if node['conn'] == 'local' else \
+        f'ssh {node["ssh_user"]}@:{node["ssh_port"]}'
+    log.write(f'===== {node["name"]} ({node["address"]}, {where}) | '
+              f'STATUS: {"FAILED" if status == "fail" else "SUCCESS"} =====\n'
+              f'{out.rstrip(chr(10))}\n[{node["name"]} exit {shown}] '
+              f'{reason}\n\n')
+
+
+# ── snapshots and restarts ───────────────────────────────────────────────────
+
+def _run_on(node, script, limit, sudo=False):
+    """(rc, output) of a script of CCP's own on one unit."""
+    return _exec_shell({'run': script, 'timeout': limit, 'sudo': sudo}, node, [])
+
+
+def _why(rc, out):
+    """A failed command of CCP's own, in words."""
+    if rc == TIMED_OUT:
+        return 'it timed out'
+    if rc == 255:
+        return 'the unit could not be reached over SSH'
+    said = [ln.strip() for ln in out.splitlines()
+            if ln.strip() and not ln.startswith('[ccp]')]
+    return f'exit code {rc}' + (f': {said[-1][:200]}' if said else '')
+
+
+def take_snapshot(node, limit=SNAPSHOT_LIMIT):
+    """(snapshot or None, rc, raw output) of one unit."""
+    rc, out = _run_on(node, snapshot.SCRIPT, limit)
+    return (snapshot.parse(out) if rc == 0 else None), rc, out
+
+
+def _judge(base, snap, parts, lines):
+    """Compare a unit with its baseline. Returns (status, reason); the
+    snapshot and what differs are appended to `lines` (the saved output,
+    whose tail is kept — so the differences come last)."""
+    lines.append(snapshot.render(snap, parts).rstrip('\n'))
+    diffs = snapshot.diff(base, snap, parts)
+    note = ''
+    if 'kernel_log' in parts and snap.get('dmesg.readable') != 'yes':
+        note = ' · kernel log not readable on this unit (needs root or sudo), not compared'
+        lines.append('[ccp] the kernel log cannot be read by the onboarding user '
+                     '(no root, no password-less sudo): kernel errors were not compared')
+    if not diffs:
+        lines.append('[ccp] no difference from the baseline')
+        return 'pass', 'same as the baseline' + note
+    lines.append(f'[ccp] {len(diffs)} difference{"" if len(diffs) == 1 else "s"} '
+                 f'from the baseline:')
+    lines.extend(f'  - {d}' for d in diffs)
+    more = f' (and {len(diffs) - 2} more)' if len(diffs) > 2 else ''
+    return 'fail', '; '.join(diffs[:2]) + more + note
+
+
+def _unit_snapshot(step, node, baselines):
+    """A snapshot step on one unit → (status, reason, rc, output, metrics)."""
+    snap, rc, out = take_snapshot(node, step['timeout'])
+    if snap is None:
+        return ('fail', f'no snapshot could be taken: {_why(rc, out)}',
+                rc if rc >= 0 else None, out, {})
+    lines = []
+    if node['id'] not in baselines:
+        baselines[node['id']] = snap
+        lines.append(snapshot.render(snap).rstrip('\n'))
+        lines.append('[ccp] this is the unit\'s baseline for the run')
+        status, reason = 'pass', 'baseline: ' + snapshot.summary(snap)
+    else:
+        status, reason = _judge(baselines[node['id']], snap, step['compare'], lines)
+    return status, reason, 0, '\n'.join(lines) + '\n', {}
+
+
+def _boot_id(node):
+    """The unit's boot id (new on every boot), or '' when it does not answer."""
+    rc, out = _run_on(node, 'cat /proc/sys/kernel/random/boot_id', 20)
+    m = _BOOT_ID.search(out) if rc == 0 else None
+    return m.group(0) if m else ''
+
+
+def _restart_script(command):
+    """Hand the restart command to the unit so that the SSH session ends
+    cleanly before the unit goes away: checks first, then the command runs
+    detached two seconds later."""
+    words = shlex.split(command)
+    tool = words[0] if words and re.fullmatch(r'[\w./+-]+', words[0]) else ''
+    check = ''
+    if tool:
+        check = (f'tool={shlex.quote(tool)}\n'
+                 'command -v "$tool" > /dev/null 2>&1 '
+                 '|| $SUDO /bin/sh -c \'command -v "$0"\' "$tool" > /dev/null 2>&1 '
+                 '|| { echo "$tool is not installed on this unit"; exit 1; }\n')
+    return ('SUDO=\n'
+            'if [ "$(id -u)" != 0 ]; then\n'
+            '  sudo -n true 2>/dev/null || { echo "restarting needs root or sudo '
+            'without a password for the onboarding user"; exit 1; }\n'
+            "  SUDO='sudo -n'\n"
+            'fi\n' + check +
+            'sync\n'
+            f'nohup $SUDO /bin/sh -c {shlex.quote("sleep 2; " + command)} '
+            '> /dev/null 2>&1 < /dev/null &\n'
+            'echo "restart requested"\n')
+
+
+_BOOT_DONE = ('if command -v systemctl > /dev/null 2>&1; then '
+              'timeout @WAIT@ systemctl is-system-running --wait 2>/dev/null; '
+              'else echo no-systemd; fi; exit 0')
+
+
+def _unit_reboot(step, node, baselines):
+    """A reboot step on one unit → (status, reason, rc, output, metrics)."""
+    lines, metrics = [], {}
+
+    def say(text):
+        lines.append(f'[ccp] {text}')
+
+    def end(status, reason):
+        return status, reason, None, '\n'.join(lines) + '\n', metrics
+
+    if node['conn'] == 'local':
+        say('this unit is the machine CCP runs on; CCP does not restart it')
+        return end('na', 'the CCP host itself is not restarted')
+    limit = step['timeout']
+    started = time.monotonic()
+    base = baselines.get(node['id'])
+    if base is None:
+        base, rc, out = take_snapshot(node)
+        if base is None:
+            lines.append(out.rstrip('\n'))
+            return end('fail', f'not restarted: no snapshot could be taken first '
+                               f'({_why(rc, out)})')
+        baselines[node['id']] = base
+        say('baseline taken before the first restart: ' + snapshot.summary(base))
+    before = _boot_id(node)
+    if not before:
+        return end('fail', 'not restarted: the unit did not answer just before the restart')
+    rc, out = _run_on(node, _restart_script(step['run']), 60)
+    if rc != 0:
+        lines.append(out.rstrip('\n'))
+        return end('fail', f'not restarted: {_why(rc, out)}')
+    sent = time.monotonic()
+    say(f'restart requested with: {step["run"]}')
+
+    # away and back: the boot id is new on every boot, so a restart that is
+    # quicker than one look is still seen, and a unit that merely dropped off
+    # the network for a moment is not mistaken for one that restarted
+    grace = min(REBOOT_DOWN_GRACE, limit / 2)
+    down = None
+    while True:
+        time.sleep(REBOOT_POLL)
+        now = time.monotonic()
+        current = _boot_id(node)
+        if current and current != before:
+            break
+        if not current and down is None:
+            down = now - sent
+            say(f'stopped answering {down:.0f} s after the request')
+        if current and down is None and now - sent > grace:
+            return end('fail', f'the unit did not go down within {grace:.0f} s of '
+                               f'"{step["run"]}" (it is still on the same boot)')
+        if now - started > limit:
+            if current:
+                why = 'it answers again, but still on the boot from before the restart'
+            elif down is None:
+                why = 'it never stopped answering'
+            else:
+                why = f'it stopped answering after {down:.0f} s and has not answered since'
+            return end('fail', f'the unit was not back within {fmt_duration(limit)}: {why}')
+    took = time.monotonic() - sent
+    metrics['boot_seconds'] = (round(took, 1), 's')
+    say(f'back with a new boot id {took:.0f} s after the request')
+
+    # SSH answers before the last services have started: wait for the boot
+    # to finish, then the settle time, so a late driver is not a "difference"
+    wait = int(max(10, min(600, limit - (time.monotonic() - started))))
+    rc, out = _run_on(node, _BOOT_DONE.replace('@WAIT@', str(wait)), wait + 30)
+    state = (out.strip().splitlines() or ['unknown'])[-1].strip() if rc == 0 else 'unknown'
+    if state not in ('no-systemd', 'unknown'):
+        say(f'boot finished, systemd state: {state}')
+    if step.get('settle'):
+        time.sleep(step['settle'])
+    snap = None
+    for attempt in range(3):
+        snap, rc, out = take_snapshot(node)
+        if snap is not None:
+            break
+        time.sleep(REBOOT_POLL)
+    if snap is None:
+        lines.append(out.rstrip('\n'))
+        return end('fail', f'back after {took:.0f} s, but no snapshot could be taken '
+                           f'({_why(rc, out)})')
+    status, reason = _judge(base, snap, step['compare'], lines)
+    return end(status, f'back after {took:.0f} s, {reason}' if status == 'pass' else reason)
+
+
+def _step_units(work, step, targets, baselines, log):
+    """Run a snapshot or reboot step on all targets in parallel; yields the
+    same tuples as _step_shell."""
+    with ThreadPoolExecutor(max_workers=min(MAX_PARALLEL, len(targets))) as pool:
+        futures = {pool.submit(work, step, n, baselines): n for n in targets}
+        for fut in as_completed(futures):
+            node = futures[fut]
+            try:
+                status, reason, rc, out, metrics = fut.result()
+            except Exception as exc:        # never lose a unit's verdict
+                status, reason, rc, out, metrics = \
+                    'fail', f'step crashed: {exc}', None, '', {}
+            _frame(log, node, status, out, reason, 1 if status == 'fail' else 0)
+            yield node, status, reason, rc, out, metrics
 
 
 class _Tee:
@@ -513,11 +735,14 @@ def _execute(job_id, run, log):
         hw = hardware.get(n['id'])
         n['hw_class'] = hw_class(hw)
         n['expected_gpus'] = (hw['gpu_count'] if hw else 0) or 0
+        n['expected_cpus'] = (hw['cpu_cores'] if hw else 0) or 0
+        n['expected_mem_mb'] = (hw['mem_mb'] if hw else 0) or 0
     classes = {n['id']: n['hw_class'] for n in nodes}
     for missing in set(wanted) - {n['id'] for n in nodes}:
         _skip_rest(run_id, 'unit is not managed or no longer in the inventory',
                    node_id=missing)
     active = {n['id'] for n in nodes}
+    baselines = {}      # node id → the unit's first snapshot in this run
     log.write(f'[ccp] test run {run_id}: "{plan["name"]}" on '
               f'{len(nodes)} unit(s), {len(steps)} step(s)\n\n')
 
@@ -533,8 +758,13 @@ def _execute(job_id, run, log):
         started = int(time.time())
         for n in targets:
             _save(run_id, n['id'], idx, 'running', started=started)
-        runner = (_step_shell(step, targets, log) if step['kind'] == 'shell'
-                  else _step_ansible(job_id, step, targets, log))
+        if step['kind'] == 'shell':
+            runner = _step_shell(step, targets, log)
+        elif step['kind'] == 'ansible':
+            runner = _step_ansible(job_id, step, targets, log)
+        else:
+            runner = _step_units(_unit_reboot if step['kind'] == 'reboot'
+                                 else _unit_snapshot, step, targets, baselines, log)
         done, reported = {}, {}
         for node, status, reason, rc, out, metrics in runner:
             now = int(time.time())

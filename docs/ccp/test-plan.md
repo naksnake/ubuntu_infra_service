@@ -78,6 +78,21 @@ the same commit.
 - Run and unit reports; CSV writer (formula guard), every export, audit,
   login required.
 
+### Snapshots, cycle test, system check (`test_cycletest.py`)
+- Snapshot parsing and comparison: missing DIMM / disk / GPU, narrower PCIe
+  link, link speed, kernel, packages, mounts, newly failed service, new
+  kernel error (same message with other numbers is not new), chosen parts.
+- Plan format for `snapshot` and `reboot` steps; plans shipped with CCP are
+  listed and path-checked.
+- Cycle test composition and API (RBAC, CSRF, limits, audit).
+- Restarts against simulated units (stand-in `ssh` and `systemctl`; nothing
+  real is restarted): a GPU missing after one boot fails exactly that cycle,
+  hold / continue, unit that never goes down, unit that never comes back,
+  missing restart tool, unreadable kernel log, the CCP host is never
+  restarted.
+- System check on local and simulated units, each check on its pass, fail
+  and N/A path where a stand-in tool makes that possible.
+
 ## Regression
 - `test_userfiles.py` (existing 64 checks) must stay green every phase.
 
@@ -112,7 +127,16 @@ the same commit.
     spreadsheet with correct columns; print preview of a run report is
     readable on white.
 
-Items 10–13 have **not** been run on real hardware by the automated suite:
+14. System check on real nodes: every step is Pass, Fail or N/A for a reason
+    that is true for the node; SMART and EDAC steps run where the hardware
+    has them.
+15. Cycle test, one node, one warm reboot, then several nodes and cycles:
+    the node goes down and comes back, `boot_seconds` matches a stopwatch,
+    no difference on a healthy node; pull a DIMM or disable a NIC port
+    between cycles → the cycle fails naming it. Power cycle on a node with
+    a BMC and `ipmitool`.
+
+Items 10–15 have **not** been run on real hardware by the automated suite:
 it has no SSH server and no GPU, and exercises these paths on local units
 with stand-ins.
 

@@ -99,13 +99,15 @@ under it (same layered defense as the files API).
 
 | Endpoint | Role | Purpose |
 |---|---|---|
-| `GET /api/testplans` | viewer | plans found in the Ansible sources, each with its steps or the reason it cannot be used |
+| `GET /api/testplans` | viewer | plans found in the Ansible sources and those shipped with CCP (`builtin: true`), each with its steps, `reboots` (number of restart steps) or the reason it cannot be used |
 | `POST /api/testruns` | operator | `{source, plan, node_ids \| group}` → `201 {run_id, job_id}`; `409` when a unit is already in a running test |
 | `GET /api/testruns/<id>` | viewer | `{run, on_fail, steps, units:[{node_id, name, cells:[{status, detail, exit_code, …}]}], measurements:[{step, name, unit, rule, values:[{node_name, hw_class, value, ref, worse_pct, flagged}]}]}` |
 | `GET /api/testruns/<id>/result?node_id=&step=` | viewer | one cell with its saved output and `metrics` |
 | `POST /api/testruns/<id>/stop` | operator | the step in progress finishes, the rest is skipped |
 | `POST /api/benchmarks` | operator | `{tests:[cpu, memory, disk, gpu, network], size: quick \| thorough, spread, node_ids \| group}` → `201 {run_id, job_id}` (a test run of kind `benchmark`) |
 | `GET /api/benchmarks` | viewer | `{headline, latest}`: the most recent value of every benchmark figure per unit |
+| `POST /api/cycletests` | operator | `{cycles: 1–200, method: reboot \| power, compare:[hardware, software, kernel_log], on_difference: hold \| continue, timeout_min: 2–120, node_ids \| group}` → `201 {run_id, job_id}` (a test run of kind `cycle`; restarts the units) |
+| `GET /api/cycletests` | viewer | `{latest}`: per unit its most recent cycle test — verdict, cycles passed, boot times, first difference |
 
 Cell statuses: `waiting`, `running`, `pass`, `fail`, `na`, `skipped`. Run
 statuses: `running`, `passed`, `failed`, `stopped`, `interrupted`.
@@ -128,5 +130,5 @@ All viewer, all audited as `report.export`:
 ## Job kinds
 
 `jobs.kind` values after the redesign: `shell`, `ansible`, `onboard`,
-`hwscan`, `hostname`, `filedeploy`, `testrun` (test plans and benchmarks). The generic job
+`hwscan`, `hostname`, `filedeploy`, `testrun` (test plans, benchmarks and cycle tests). The generic job
 endpoints (`GET/DELETE /api/jobs/<id>`) are unchanged and cover all kinds.

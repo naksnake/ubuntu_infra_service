@@ -1,0 +1,132 @@
+{% extends "base.html" %}
+{% import "_marks.html" as mark %}
+{% block title %}Cycle test{% endblock %}
+{% block heading %}Cycle test{% endblock %}
+{% block actions %}<a class="btn btn-ghost btn-sm" href="{{ url_for('testruns_page') }}">All test runs →</a>{% endblock %}
+{% block body %}
+{% if not role_ok('operator') %}<div class="warnbox">You have viewer access — running a cycle test requires the operator role.</div>{% endif %}
+<div class="grid cols-2">
+  <div class="card">
+    <h2>Cycles</h2>
+    <div class="row">
+      <div>
+        <label for="c-cycles">Number of restarts</label>
+        <div class="benchinline"><input id="c-cycles" type="number" min="1" max="{{ max_cycles }}" value="{{ cycles }}"> <span class="muted">1 to {{ max_cycles }}</span></div>
+      </div>
+      <div>
+        <label for="c-timeout">A unit must be back within</label>
+        <div class="benchinline"><input id="c-timeout" type="number" min="2" max="120" value="{{ timeout_min }}"> <span class="muted">minutes</span></div>
+      </div>
+    </div>
+    <label for="c-method">How a unit is restarted</label>
+    <select id="c-method" onchange="showMethod()">
+      {% for m in methods %}<option value="{{ m.key }}" data-about="{{ m.about }}">{{ m.title }}</option>{% endfor %}
+    </select>
+    <small class="muted" id="c-about"></small>
+    <label style="margin-top:12px">Compare with the unit before its first restart</label>
+    <div class="benchtests">
+      <label><input type="checkbox" class="cyc-cb" value="hardware" checked>
+        <span><b>Hardware</b><br><small class="muted">CPUs, memory size and DIMMs, disks, network ports with link and speed, PCI devices, GPUs with their PCIe link width, InfiniBand ports</small></span></label>
+      <label><input type="checkbox" class="cyc-cb" value="software" checked>
+        <span><b>Software</b><br><small class="muted">OS release, kernel and its command line, BIOS, NVIDIA driver, installed packages, mounted filesystems, failed services, IP addresses</small></span></label>
+      <label><input type="checkbox" class="cyc-cb" value="kernel_log" checked>
+        <span><b>Kernel log</b><br><small class="muted">error messages (dmesg) that were not there before the first restart</small></span></label>
+    </div>
+    <label for="c-diff" style="margin-top:12px">When a unit differs or does not come back</label>
+    <select id="c-diff">
+      <option value="hold">Stop restarting that unit — it stays as it is for a look</option>
+      <option value="continue">Keep restarting it — count how often it happens</option>
+    </select>
+  </div>
+  <div class="card">
+    <h2>Units</h2>
+    {% include "_nodesel.html" %}
+    <small class="muted">All selected units restart at the same time, cycle after cycle.
+    Whatever runs on them is interrupted. The machine CCP itself runs on is never
+    restarted (shown as N/A). Restarting needs root, or sudo without a password, for
+    the onboarding user.</small>
+    <div style="margin-top:14px">
+      <button class="btn" id="cyc-btn" onclick="startCycle()" {{ 'disabled' if not role_ok('operator') }}>▶ Start cycle test</button>
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <h2>Latest cycle test per unit</h2>
+  <div style="overflow-x:auto">
+    <table class="mtable">
+      <thead><tr><th>Unit</th><th>Result</th><th class="num">Cycles passed</th>
+        <th class="num">Back after <span class="muted">s, median</span></th>
+        <th class="num">Slowest <span class="muted">s</span></th>
+        <th>First difference</th><th>Run</th></tr></thead>
+      <tbody>
+        {% for u in latest %}
+        <tr>
+          <td class="mono"><b>{{ u.name }}</b></td>
+          <td>{% if u.verdict == 'na' %}<span class="hmark h-unknown">N/A</span>{% else %}{{ mark.verdict(u.verdict) }}{% endif %}</td>
+          <td class="num">{% if u.verdict == 'na' %}<span class="muted">—</span>{% else %}{{ u.passed }} of {{ u.cycles }}{% endif %}</td>
+          <td class="num">{% if u.boot %}{{ u.boot.median | round | int }}{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td class="num">{% if u.boot %}{{ u.boot.max | round | int }}{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td style="white-space:normal;min-width:260px">{% if u.failure %}{% if u.failure.step %}cycle {{ u.failure.step }}{% else %}baseline{% endif %}: {{ u.failure.reason }}{% elif u.verdict == 'na' %}<span class="muted">the CCP host is not restarted</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+          <td><a href="{{ url_for('testrun_page', run_id=u.run_id) }}">#{{ u.run_id }}</a> <small class="muted">{{ u.at | tstime }}</small></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="7" class="empty">No unit has been through a cycle test yet.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <small class="muted">“Back after” is the time from the restart request until the unit answers over SSH on a new boot.</small>
+</div>
+
+<div class="card">
+  <h2>Cycle test runs</h2>
+  <div style="overflow-x:auto">
+  <table>
+    <thead><tr><th>#</th><th>Test</th><th>Units</th><th>Status</th><th>By</th><th>Started</th></tr></thead>
+    <tbody>
+      {% for r in runs %}
+      <tr>
+        <td><a href="{{ url_for('testrun_page', run_id=r.id) }}">{{ r.id }}</a></td>
+        <td>{{ r.plan_name | replace('Cycle test: ', '') }}</td>
+        <td>{{ r.passed }} of {{ r.units }} passed{% if r.failed %}, {{ r.failed }} failed{% endif %}</td>
+        <td><span class="badge st-{{ r.status }}">{{ r.status }}</span></td>
+        <td>{{ r.created_by }}</td>
+        <td><small>{{ r.created_at | tstime }}</small></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="6" class="empty">No cycle test has been run yet.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}<script>
+function showMethod(){
+  const o=document.getElementById('c-method').selectedOptions[0];
+  document.getElementById('c-about').textContent=o.dataset.about;
+}
+async function startCycle(){
+  const payload=selectedNodePayload();
+  if(!payload.node_ids.length&&!payload.group){toast('Select units or a group',true);return;}
+  payload.compare=[...document.querySelectorAll('.cyc-cb:checked')].map(c=>c.value);
+  if(!payload.compare.length){toast('Choose at least one thing to compare',true);return;}
+  payload.cycles=document.getElementById('c-cycles').value;
+  payload.timeout_min=document.getElementById('c-timeout').value;
+  payload.method=document.getElementById('c-method').value;
+  payload.on_difference=document.getElementById('c-diff').value;
+  const who=payload.group?'every unit in group “'+payload.group+'”':
+    payload.node_ids.length+' unit'+(payload.node_ids.length===1?'':'s');
+  const how=document.getElementById('c-method').selectedOptions[0].textContent.toLowerCase();
+  if(!confirm('Restart '+who+' '+payload.cycles+' time'+(payload.cycles==='1'?'':'s')+
+      ' ('+how+')?\n\nEverything running on them is interrupted.'))return;
+  const btn=document.getElementById('cyc-btn');
+  btn.disabled=true;
+  try{
+    const r=await api('POST','/api/cycletests',payload);
+    location.href='/testruns/'+r.run_id;
+  }catch(e){toast(e.message,true);btn.disabled=false;}
+}
+showMethod();
+</script>{% endblock %}

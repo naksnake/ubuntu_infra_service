@@ -11,7 +11,7 @@
 {% block body %}
 <div class="card rep">
   <dl>
-    <dt>Plan</dt><dd><b>{{ run.plan_name }}</b> <span class="muted mono">{{ run.plan_path or 'built-in benchmark' }}</span></dd>
+    <dt>Plan</dt><dd><b>{{ run.plan_name }}</b> <span class="muted mono">{{ run.plan_path or ('built-in cycle test' if run.kind == 'cycle' else 'built-in benchmark') }}</span></dd>
     <dt>Result</dt><dd><span class="badge st-{{ run.status }}">{{ run.status }}</span>
       — {{ rep.units | length }} unit{{ 's' if rep.units | length != 1 }}:
       {{ rep.counts.passed }} passed{% if rep.counts.failed %}, {{ rep.counts.failed }} failed{% endif %}{% if rep.counts.incomplete %}, {{ rep.counts.incomplete }} incomplete{% endif %}{% if rep.counts.running %}, {{ rep.counts.running }} still running{% endif %}</dd>

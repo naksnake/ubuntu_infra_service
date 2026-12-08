@@ -11,7 +11,7 @@
       {% for r in runs %}
       <tr>
         <td><a href="{{ url_for('testrun_page', run_id=r.id) }}">{{ r.id }}</a></td>
-        <td>{{ r.plan_name }}<br><small class="mono">{{ r.plan_path or 'built-in benchmark' }}</small></td>
+        <td>{{ r.plan_name }}<br><small class="mono">{{ r.plan_path or ('built-in cycle test' if r.kind == 'cycle' else 'built-in benchmark') }}</small></td>
         <td>{{ r.passed }} of {{ r.units }} passed{% if r.failed %}, {{ r.failed }} failed{% endif %}</td>
         <td><span class="badge st-{{ r.status }}">{{ r.status }}</span></td>
         <td>{{ r.created_by }}</td>

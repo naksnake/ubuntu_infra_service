@@ -64,6 +64,9 @@ New modules keep `app.py` from growing unbounded:
 - `testplans.py`, `testrun.py` — test plans and the run engine.
 - `monitor.py` — background health sampler (its own thread, not a job).
 - `benchmark.py` — built-in benchmark tests, run through `testrun.py`.
+- `snapshot.py` — hardware / software / kernel-log snapshot of a unit and its comparison.
+- `cycletest.py` — composes the cycle test, run through `testrun.py`.
+- `default_plans/` — test plans shipped with CCP (System check).
 - `reports.py` — read-only views and exports over all of the above.
 
 ## Node lifecycle engine
@@ -210,6 +213,23 @@ of any test run. The network test starts a TCP listener on every unit and
 sends from each unit to its `CCP_NEXT`, so traffic crosses real links.
 Operator documentation: `benchmark.md`.
 
+## Snapshots, the cycle test and shipped plans
+
+`snapshot.py` holds one POSIX-sh script that prints a unit's hardware,
+software and error-level kernel log as `key=value` lines, a parser, and
+`diff()`, which states in words what differs between two snapshots. The test
+engine has two step kinds on top of it: `snapshot` (a unit's first snapshot in
+a run is its baseline, held in memory for the run; later ones are compared)
+and `reboot` (hand the restart command to the unit detached, watch the boot id
+until it changes, wait for the boot to finish, snapshot, compare; the time
+away is the metric `boot_seconds`). A `conn='local'` unit is never restarted.
+`cycletest.py` composes a baseline step and N reboot steps into a plan that
+runs as `kind='cycle'` — like the benchmark, no second execution path.
+Operator documentation: `cycle-test.md`.
+
+`default_plans/` is a read-only plan source inside the image, listed after
+the Ansible sources; it carries the System check.
+
 ## Reports
 
 `reports.py` only reads: the fleet view (per unit the verdict of its last
@@ -221,8 +241,9 @@ audited. Operator documentation: `reports.md`.
 ## Not built
 
 - **Out-of-band control (BMC / IPMI / Redfish).** CCP reaches a unit only
-  over SSH, so it cannot power-cycle a unit, read its sensors while the OS is
-  down, or run a reboot test. This needs stored BMC credentials and a design
+  over SSH, so it cannot power on a unit that is off or read its sensors
+  while the OS is down. The cycle test's power cycle is in-band (`ipmitool`
+  on the unit). Out-of-band control needs stored BMC credentials and a design
   for them; it is not in the charter.
 - **Alerting.** Monitoring shows health; it does not send e-mail or chat
   messages.

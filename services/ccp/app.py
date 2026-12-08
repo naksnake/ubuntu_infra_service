@@ -36,8 +36,10 @@ import discovery
 import executor
 import monitor
 import benchmark
+import cycletest
 import rack_layout
 import reports
+import snapshot
 import testplans
 import testrun
 import topology
@@ -167,10 +169,21 @@ def log_action(action, detail=''):
     db.audit(session.get('username'), action, detail, _client_ip())
 
 
+def _version():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'VERSION')) as fh:
+            return fh.read().strip()[:20]
+    except OSError:
+        return ''
+
+
+VERSION = _version()
+
+
 @app.context_processor
 def _inject():
     return {'user': current_user(), 'csrf_token': session.get('csrf'),
-            'role_ok': role_ok}
+            'role_ok': role_ok, 'ccp_version': VERSION}
 
 
 @app.after_request
@@ -395,6 +408,19 @@ def benchmark_page():
                            spread=benchmark.DEFAULT_SPREAD, runs=runs,
                            latest=benchmark.latest_by_unit(),
                            headline=benchmark.HEADLINE)
+
+
+@app.route('/cycletest')
+def cycletest_page():
+    runs = [dict(r, **testrun.unit_counts(r['id'])) for r in db.query(
+        "SELECT * FROM test_runs WHERE kind='cycle' ORDER BY id DESC LIMIT 30")]
+    return render_template('cycletest.html',
+                           nodes=db.query('SELECT * FROM nodes ORDER BY name'),
+                           methods=[dict(key=k, **m) for k, m in cycletest.METHODS.items()],
+                           parts=[(p, snapshot.PART_TITLES[p]) for p in snapshot.PARTS],
+                           cycles=cycletest.DEFAULT_CYCLES, max_cycles=cycletest.MAX_CYCLES,
+                           timeout_min=cycletest.DEFAULT_TIMEOUT_MIN,
+                           runs=runs, latest=cycletest.latest_by_unit())
 
 
 # ── reports ──────────────────────────────────────────────────────────────────
@@ -1238,7 +1264,7 @@ def _launch_testrun(plan, source, relpath, kind, d, max_units=None):
         nodes = db.query('SELECT id, name FROM nodes WHERE id IN (%s) ORDER BY name'
                          % ','.join('?' for _ in ids), tuple(ids))
         run_id = testrun.create(plan, source, relpath, nodes, session['username'], kind)
-    log_action('benchmark.start' if kind == 'benchmark' else 'testrun.start',
+    log_action({'benchmark': 'benchmark.start', 'cycle': 'cycletest.start'}.get(kind, 'testrun.start'),
                f'run {run_id}: {plan["name"]} on {len(ids)} unit(s)')
     try:
         # short target: the unit list lives in the run, and a rack-sized list
@@ -1267,6 +1293,28 @@ def api_start_benchmark():
         return jsonify({'error': str(exc)}), 400
     return _launch_testrun(plan, 'built-in', '', 'benchmark', d,
                            max_units=benchmark.MAX_RING if 'network' in tests else None)
+
+
+@app.route('/api/cycletests', methods=['POST'])
+@require('operator')
+def api_start_cycletest():
+    """Restart the selected units {cycles} times and compare each with its
+    baseline after every restart ({method, compare, on_difference,
+    timeout_min}). A cycle test is a test run: the answer names it."""
+    d = request.get_json(force=True) or {}
+    try:
+        plan = cycletest.build_plan(d.get('cycles', cycletest.DEFAULT_CYCLES),
+                                    d.get('method') or 'reboot', d.get('compare') or None,
+                                    d.get('on_difference') or 'hold',
+                                    d.get('timeout_min', cycletest.DEFAULT_TIMEOUT_MIN))
+    except (cycletest.CycleTestError, testplans.PlanError) as exc:
+        return jsonify({'error': str(exc)}), 400
+    return _launch_testrun(plan, 'built-in', '', 'cycle', d)
+
+
+@app.route('/api/cycletests')
+def api_cycletests():
+    return jsonify({'latest': cycletest.latest_by_unit()})
 
 
 @app.route('/api/benchmarks')

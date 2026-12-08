@@ -18,9 +18,10 @@ recent *finished* test-plan run:
 | Incomplete | no step failed, but the run was stopped or interrupted before the unit finished it |
 | Not tested | the unit has not finished any test-plan run |
 
-A run still in progress is not counted. Benchmarks are reported in their own
-column and do not change these counts, so a passed benchmark never hides a
-failed incoming check. The same counts are on the Dashboard.
+A run still in progress is not counted. A cycle test counts like a test-plan
+run: a unit that failed its last cycle test is Failed. Benchmarks are reported
+in their own column and do not change these counts, so a passed benchmark
+never hides a failed incoming check. The same counts are on the Dashboard.
 
 **Units** — one row per unit in the inventory (managed or not): place,
 hardware, current health, last test run and last benchmark. A failed entry

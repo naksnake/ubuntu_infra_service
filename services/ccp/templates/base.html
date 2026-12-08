@@ -10,7 +10,7 @@
 <body>
 <div class="layout">
   <aside class="sidebar">
-    <div class="brand"><span class="logo">◈</span><div><b>Cluster Control</b><small>Panel</small></div></div>
+    <div class="brand"><span class="logo">◈</span><div><b>Cluster Control</b><small>Panel{% if ccp_version %} · v{{ ccp_version }}{% endif %}</small></div></div>
     <nav>
       <a href="{{ url_for('dashboard') }}" class="{{ 'active' if request.path=='/' }}">▚ Dashboard</a>
       <div class="nav-sep">Lab</div>
@@ -21,6 +21,7 @@
       <div class="nav-sep">Verify</div>
       <a href="{{ url_for('testplans_page') }}" class="{{ 'active' if request.path=='/testplans' }}">☑ Test plans</a>
       <a href="{{ url_for('testruns_page') }}" class="{{ 'active' if request.path.startswith('/testruns') }}">▣ Test runs</a>
+      <a href="{{ url_for('cycletest_page') }}" class="{{ 'active' if request.path=='/cycletest' }}">↻ Cycle test</a>
       <a href="{{ url_for('benchmark_page') }}" class="{{ 'active' if request.path=='/benchmark' }}">≋ Benchmark</a>
       <a href="{{ url_for('reports_page') }}" class="{{ 'active' if request.path.startswith('/reports') }}">❐ Reports</a>
       <div class="nav-sep">Operate</div>

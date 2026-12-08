@@ -195,7 +195,8 @@ plans = {p['path']: p for p in testplans.list_plans()}
 check('all plan files listed', set(plans) == {
     'plans/basic.yml', 'plans/keepgoing.yml', 'plans/rules.yml', 'plans/play.yml',
     'plans/measure.yml', 'plans/notapplicable.yml',
-    'plans/remote.yml', 'plans/broken.yml', 'plans/notyaml.yml'}, sorted(plans))
+    'plans/remote.yml', 'plans/broken.yml', 'plans/notyaml.yml',
+    'plans/system-check.yml'}, sorted(plans))      # the last one ships with CCP
 b = plans['plans/basic.yml']
 check('valid plan normalised', b['error'] == '' and b['name'] == 'Basic check'
       and [s['kind'] for s in b['steps']] == ['shell'] * 3 and b['on_fail'] == 'hold', b)

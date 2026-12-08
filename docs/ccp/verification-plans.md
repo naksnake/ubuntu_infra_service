@@ -45,6 +45,34 @@ cp -r docs/ccp/verification-plan-examples/lab-tests data/ccp/ansible/
 They then appear on the **Test plans** page. A file that cannot be used is
 listed there with the reason.
 
+### Plans that ship with CCP
+
+**System check** is on the Test plans page without copying anything. It is a
+read-only health check of twelve steps, and every step that does not apply to
+a unit reads N/A rather than failing:
+
+| Step | A unit fails when |
+|---|---|
+| Hardware matches the scan | online CPUs, memory (±256 MB) or answering GPUs differ from the hardware scan (N/A before a scan) |
+| All CPUs online | a CPU the system has is offline |
+| Memory errors | EDAC counts a corrected or uncorrected memory error since boot |
+| Kernel log free of hardware errors | the kernel log has a machine check, memory, disk I/O, PCIe AER, GPU Xid, lockup, filesystem or critical-temperature message (N/A when it cannot be read without root) |
+| No failed services | a systemd unit is in the failed state |
+| Filesystems | root is 90% full or more, a filesystem that `/etc/fstab` mounts read-write is read-only now, or ext4 counts errors |
+| Disk health | a disk fails its own SMART health check (N/A without `smartctl` or root) |
+| Network link | there is no default route, or its interface has no link |
+| Other units reachable | another unit of the run does not answer ping |
+| GPUs healthy | a GPU does not answer, reports `ERR!`, or is hotter than 90 °C |
+| Temperatures | a system temperature sensor reads above 95 °C |
+| Clock synchronised | the clock is not synchronised to a time server |
+
+It runs every step even after a failure (`on_fail: continue`), so one run
+shows everything that is wrong with a unit. The limits are deliberately
+strict for incoming hardware. To change them, copy
+`services/ccp/default_plans/plans/system-check.yml` into `plans/` of one of
+your source directories under another `name:` and edit the copy; the shipped
+file is replaced when CCP is updated.
+
 ## Plan format
 
 ```yaml
@@ -103,6 +131,8 @@ Every shell step sees these variables:
 | `CCP_NEXT` | address of the next unit in the run (name order, the last unit's next is the first) |
 | `CCP_NEXT_NAME` | its name; both are empty when the unit is alone |
 | `CCP_GPUS` | number of GPUs the hardware scan found on this unit (0 if none or not scanned) |
+| `CCP_CPUS` | number of CPUs the hardware scan found (0 if not scanned) |
+| `CCP_MEM_MB` | memory in MB the hardware scan found (0 if not scanned) |
 
 So a network step can test real links between units instead of loopback:
 
@@ -177,6 +207,41 @@ does not count against the unit, does not hold it, and does not fail the run.
 
 (If a step's rule says `exit_code: 77`, then 77 is simply its pass code.)
 
+### Snapshot and reboot steps
+
+Two step kinds record what a unit consists of and runs, and compare it later
+in the same run. They are what the [cycle test](cycle-test.md) is made of;
+that page lists exactly what is recorded and what counts as a difference.
+
+```yaml
+steps:
+  - name: Before
+    kind: snapshot               # the unit's first snapshot in a run is its baseline: passes
+  - name: Update the driver
+    playbook: playbooks/nvidia-driver.yml
+  - name: Restart
+    kind: reboot                 # restart, wait, snapshot, compare with the baseline
+    timeout: 20m                 # the unit must answer on a new boot within this (min 60s)
+    compare: [hardware, kernel_log]   # default: hardware, software, kernel_log
+    run: systemctl reboot        # default; any one-line command that restarts the unit
+    settle: 30s                  # wait after the boot has finished (default 10s, max 10m)
+  - name: After
+    kind: snapshot               # a later snapshot fails the unit when it differs
+    compare: [hardware]
+```
+
+- `kind:` must be written out for these two.
+- A `snapshot` step changes nothing on the unit. A `reboot` step needs root
+  or password-less sudo for the onboarding user; it takes its own baseline
+  first when the run has none for the unit yet.
+- A unit fails a `reboot` step when the restart cannot be requested, when it
+  does not go down, when it is not back within the timeout, or when it
+  differs from its baseline. The time it was away is stored as the
+  measurement `boot_seconds`.
+- The machine CCP runs on is never restarted: a `reboot` step is N/A for it.
+- The Test plans page warns before starting a plan that restarts units and
+  asks for confirmation.
+
 ## Reading a run
 
 The **Test runs** page shows one row per unit and one column per step. Each
@@ -196,9 +261,11 @@ job history removes that log; the results in the run stay.
 - A run lives inside the CCP process. If CCP restarts, the run is marked
   `interrupted`; finished results are kept, unfinished steps are closed as
   skipped.
-- A step cannot reboot or power-cycle the unit it runs on: the SSH session
-  would end and the step would fail. Power-cycle tests need out-of-band (BMC)
-  control, which CCP does not have yet.
+- A shell step cannot reboot the unit it runs on: the SSH session would end
+  and the step would fail. Use a `reboot` step. CCP has no out-of-band (BMC)
+  control of its own; a power cycle is only possible in-band, through
+  `ipmitool` on the unit (see the cycle test).
+- Restarts have not been verified on real hardware by the automated tests.
 - A shell step holds one SSH session open for its whole duration.
 - There is no comparison against an expected hardware configuration yet
   (units are compared with each other, see Measurements).

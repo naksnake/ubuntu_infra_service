@@ -505,7 +505,9 @@ Open the Control Panel:
 http://192.168.100.1:8060/
 ```
 Log in with `CCP_ADMIN_USER` / `CCP_ADMIN_PASSWORD`. CCP is a lifecycle
-management panel for AI/HPC lab clusters (design docs in `docs/ccp/`):
+management panel for AI/HPC lab clusters (design docs in `docs/ccp/`). The
+version is shown under the name in the sidebar; changes per version are in
+[CHANGELOG.md](CHANGELOG.md). Current version: **0.1.0**, the initial version.
 
 - **Discovery** — every machine that took a DHCP lease from the lab is listed
   (IP, MAC, hostname) and cross-referenced against the inventory. Select the
@@ -554,6 +556,21 @@ management panel for AI/HPC lab clusters (design docs in `docs/ccp/`):
   report numbers (`CCP_METRIC name value unit`) and put limits on them,
   including "not more than N% worse than the other units with the same
   hardware". Format and examples: `docs/ccp/verification-plans.md`.
+- **System check** — a read-only health check that ships with CCP and is on
+  the Test plans page from the start: hardware against the hardware scan,
+  CPUs, memory errors, kernel log, failed services, filesystems, disk health
+  (SMART), network link, other units reachable, GPUs, temperatures and clock.
+  A check that does not apply to a unit reads N/A.
+- **Cycle test** — restart selected units up to 200 times (warm reboot, or a
+  power cycle through the unit's own BMC with `ipmitool`) and compare each
+  unit after every restart with what it was before the first one: hardware
+  (CPUs, DIMMs, disks, network ports and link speed, PCI devices, GPUs and
+  their PCIe link width), software (kernel, BIOS, driver, packages, mounts,
+  failed services) and new kernel errors. A unit that does not come back in
+  time, or comes back different, fails that cycle with the difference named.
+  Restarts are simulated in the automated tests and have not been verified
+  on real hardware — start with one unit and one cycle. Details:
+  `docs/ccp/cycle-test.md`.
 - **Benchmark** — built-in CPU, memory, disk, GPU and unit-to-unit network
   tests, run on selected units from the Benchmark page with nothing to
   install on them. Units with the same hardware are compared with each other

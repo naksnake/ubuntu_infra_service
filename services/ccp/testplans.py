@@ -1,8 +1,9 @@
 """Test plans: ordered verification steps read from the Ansible source dirs.
 
 A plan is one YAML file under ``<source>/plans/``. Like playbooks, plans are
-written outside CCP and consumed read-only (CCP is not an IDE). Each step is
-one of two kinds, both executed by the existing engines:
+written outside CCP and consumed read-only (CCP is not an IDE). CCP also
+ships a few plans of its own (``default_plans/``), listed like any other. Each
+step is one of four kinds, all executed by the existing engines:
 
   shell    a command run on every unit in parallel over key SSH; the unit
            passes on the expected exit code (and optional output patterns and
@@ -10,6 +11,11 @@ one of two kinds, both executed by the existing engines:
   ansible  a playbook from the same source run once against all units of the
            run (rack level); a unit passes when the play recap reports no
            failed and no unreachable tasks for it
+  snapshot records what the unit consists of and runs (hardware, software,
+           kernel errors); the first one in a run is the unit's baseline,
+           later ones fail the unit when something differs from it
+  reboot   restarts the unit, waits for it to come back and compares it with
+           its baseline — the building block of the cycle test
 
 See docs/ccp/verification-plans.md for the file format.
 """
@@ -21,9 +27,15 @@ import pathlib
 import yaml
 
 import ansible_sources
+import snapshot
 
 PLAN_DIR = 'plans'
-STEP_KINDS = ('shell', 'ansible')
+# plans that ship with CCP: a read-only source next to the code
+BUILTIN_SOURCE = str(pathlib.Path(__file__).resolve().parent / 'default_plans')
+STEP_KINDS = ('shell', 'ansible', 'snapshot', 'reboot')
+REBOOT_COMMAND = 'systemctl reboot'
+DEFAULT_SETTLE = int(os.environ.get('CCP_REBOOT_SETTLE', '10'))
+MAX_SETTLE = 600
 MAX_STEPS = 50
 MAX_PLAN_BYTES = 256 * 1024
 MAX_COMMAND_LEN = 8000
@@ -81,7 +93,26 @@ _PLAN_KEYS = {'name', 'description', 'on_fail', 'steps'}
 _STEP_KEYS = {
     'shell': {'name', 'kind', 'run', 'sudo', 'timeout', 'expect', 'pass'},
     'ansible': {'name', 'kind', 'playbook', 'extra_vars', 'timeout', 'expect'},
+    'snapshot': {'name', 'kind', 'compare', 'timeout', 'expect'},
+    'reboot': {'name', 'kind', 'run', 'compare', 'settle', 'timeout', 'expect'},
 }
+
+
+def _compare(raw, where):
+    """The parts of a snapshot a step compares, in the fixed order."""
+    if raw is None:
+        return list(snapshot.PARTS)
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list) or not raw:
+        raise PlanError(f'{where}: compare must be a list of '
+                        f'{", ".join(snapshot.PARTS)}')
+    wanted = {str(p) for p in raw}
+    unknown = sorted(wanted - set(snapshot.PARTS))
+    if unknown:
+        raise PlanError(f'{where}: compare: unknown part {unknown[0]!r} '
+                        f'(use {", ".join(snapshot.PARTS)})')
+    return [p for p in snapshot.PARTS if p in wanted]
 
 
 def _no_unknown(mapping, allowed, where):
@@ -184,6 +215,25 @@ def _step(raw, idx, source):
                                        f'{where}: pass.output_not_match'),
             'metrics': _metric_rules(rule.get('metrics'), where),
         }})
+    elif kind == 'snapshot':
+        step.update(compare=_compare(raw.get('compare'), where))
+    elif kind == 'reboot':
+        run = raw.get('run', REBOOT_COMMAND)
+        if not isinstance(run, str) or not run.strip():
+            raise PlanError(f'{where}: "run" must be the command that restarts the unit')
+        if len(run) > 500 or '\n' in run.strip():
+            raise PlanError(f'{where}: the restart command must be one line of '
+                            f'at most 500 characters')
+        settle = raw.get('settle', DEFAULT_SETTLE)
+        # 0 is a valid settle time, which parse_duration does not accept
+        settle = 0 if str(settle).strip() in ('0', '0s') and not isinstance(settle, bool) \
+            else parse_duration(settle, f'{where}: settle')
+        if settle > MAX_SETTLE:
+            raise PlanError(f'{where}: settle may be at most {MAX_SETTLE} seconds')
+        if step['timeout'] < 60:
+            raise PlanError(f'{where}: a reboot step needs a timeout of at least 60 seconds')
+        step.update(run=run.strip(), settle=settle,
+                    compare=_compare(raw.get('compare'), where))
     else:
         rel = str(raw.get('playbook') or '').strip()
         if not rel:
@@ -208,6 +258,13 @@ def describe(step):
     """Plain-language pass rule shown next to the step."""
     if step['kind'] == 'ansible':
         return 'The playbook finishes with no failed or unreachable tasks on the unit.'
+    if step['kind'] in ('snapshot', 'reboot'):
+        parts = ', '.join(snapshot.PART_TITLES[p].lower() for p in step['compare'])
+        if step['kind'] == 'snapshot':
+            return (f'The unit is the same as in its first snapshot of this run '
+                    f'({parts}). The first snapshot is the baseline and passes.')
+        return (f'The unit goes down, is back within the time limit and is the '
+                f'same as before the first reboot ({parts}).')
     rule = step['pass']
     parts = [f'exit code {rule["exit_code"]}']
     if rule['output_match']:
@@ -229,7 +286,7 @@ def describe(step):
     return text
 
 
-def validate(doc, source):
+def validate(doc, source, max_steps=MAX_STEPS):
     """Normalise a parsed plan document; raises PlanError naming the problem."""
     if not isinstance(doc, dict):
         raise PlanError('the file must be a mapping with "name" and "steps"')
@@ -243,8 +300,8 @@ def validate(doc, source):
     steps = doc.get('steps')
     if not isinstance(steps, list) or not steps:
         raise PlanError('"steps" must be a non-empty list')
-    if len(steps) > MAX_STEPS:
-        raise PlanError(f'a plan may have at most {MAX_STEPS} steps')
+    if len(steps) > max_steps:
+        raise PlanError(f'a plan may have at most {max_steps} steps')
     return {
         'name': name,
         'description': str(doc.get('description') or '').strip()[:500],
@@ -253,10 +310,19 @@ def validate(doc, source):
     }
 
 
+def plan_sources():
+    """Where plans are read from: the Ansible source dirs, then the plans
+    that ship with CCP."""
+    out = ansible_sources.sources()
+    if os.path.isdir(BUILTIN_SOURCE) and BUILTIN_SOURCE not in out:
+        out.append(BUILTIN_SOURCE)
+    return out
+
+
 def _plan_file(source, relpath):
     """Containment-checked absolute path of a plan file (same layered checks
     as ansible_sources.resolve_playbook)."""
-    if source not in ansible_sources.sources():
+    if source not in plan_sources():
         raise PlanError('unknown ansible source')
     rel = (relpath or '').strip()
     if (not rel or rel.startswith('/') or '\\' in rel or '\x00' in rel
@@ -292,7 +358,7 @@ def list_plans():
     """Every plan file in every source. Unusable files are listed with their
     error so the operator can see why a plan does not appear as runnable."""
     out = []
-    for source in ansible_sources.sources():
+    for source in plan_sources():
         base = pathlib.Path(source) / PLAN_DIR
         if not base.is_dir():
             continue
@@ -304,10 +370,11 @@ def list_plans():
                 continue
             entry = {'source': source, 'path': str(rel), 'error': '',
                      'name': path.stem, 'description': '', 'on_fail': 'hold',
-                     'steps': []}
+                     'steps': [], 'builtin': source == BUILTIN_SOURCE}
             try:
                 plan = load(source, str(rel))
                 entry.update(plan)
+                entry['reboots'] = sum(s['kind'] == 'reboot' for s in entry['steps'])
                 for s in entry['steps']:
                     s['timeout_text'] = fmt_duration(s['timeout'])
             except PlanError as exc:
